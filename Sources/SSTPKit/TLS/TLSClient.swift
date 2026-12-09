@@ -45,6 +45,11 @@ public final class TLSClient {
     }
 
     public private(set) var isEstablished = false
+    /// Diagnostics (secret-free): negotiated cipher suite id and the session id length echoed by the server.
+    public var negotiatedSuiteID: UInt16? { suite?.id }
+    public private(set) var serverSessionIDLength = 0
+    /// NSS key-log line ("CLIENT_RANDOM <hex> <master secret>") for comparing derivations with OpenSSL. SECRET.
+    public var keyLogLine: String { "CLIENT_RANDOM \(clientRandom.hex) \(masterSecret.hex)" }
     var masterSecretForTesting: Data { masterSecret }
     var clientRandomForTesting: Data { clientRandom }
     public private(set) var serverCertificates: [Data] = []
@@ -198,6 +203,7 @@ public final class TLSClient {
         guard b.be16(at: 0) == 0x0303 else { throw TLSError.protocolError("server did not negotiate TLS 1.2") }
         serverRandom = Data(b[(b.startIndex + 2)..<(b.startIndex + 34)])
         let sidLen = Int(b[b.startIndex + 34])
+        serverSessionIDLength = sidLen
         guard b.count >= 35 + sidLen + 3 else { throw TLSError.protocolError("short ServerHello") }
         let id = b.be16(at: 35 + sidLen)
         guard let s = Self.suites.first(where: { $0.id == id }) else {

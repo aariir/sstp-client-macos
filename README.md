@@ -83,3 +83,12 @@ Experiment order (`swift run sstp-cli <server> -u <user> --auth eap --verbose`; 
 4. `--peap-cb off` restores the old behaviour; `--hash sha256|sha1` forces the hash.
 
 Unverified: sstp-client's handling of EAP keys was not read; PEAP cryptobinding was implemented from the MS-PEAP text with self-consistency tests only.
+
+### Full-trace diagnostics (`--verbose`)
+
+`--verbose` now logs, without secrets: the LCP-negotiated auth protocol, every EAP Request/Response (code, id, type), PEAP version,
+TLS suite and session-id length for the PEAP tunnel, each inner EAP packet, whether the Result/Cryptobinding TLVs were present, the MSK
+source (`tls-prf` or `peap-csk`) plus a 4-byte SHA256 fingerprint of the key, and when CALL_CONNECTED is sent relative to PPP auth/IPCP.
+The client never offers a TLS session id, so server-side session resumption / PEAP fast reconnect cannot occur.
+`--tls-keylog <file>` writes an NSS key-log line (contains the TLS master secret: use only on a test account and delete afterwards) so
+the `client EAP encryption` PRF output can be compared with OpenSSL.

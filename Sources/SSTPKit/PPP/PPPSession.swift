@@ -32,6 +32,8 @@ public final class PPPSession {
     public var onIPPacket: ((Data) -> Void)?
     public var onFailed: ((String) -> Void)?
     public var onTerminated: (() -> Void)?
+    /// Secret-free diagnostics; also receives the EAP/PEAP trace.
+    public var log: ((String) -> Void)?
 
     public let lcp: LCP
     public let ipcp = IPCP()
@@ -44,12 +46,17 @@ public final class PPPSession {
     public init(config: PPPConfig) {
         self.config = config
         lcp = LCP(allowed: config.authMethods)
+        let userDebug = config.eapContext.debug
+        config.eapContext.debug = { [weak self] in userDebug($0); self?.log?("[eap] \($0)") }
         lcp.send = { [weak self] proto, payload in self?.onSend?(PPPFrame.encode(protocol: proto, payload: payload)) }
         ipcp.send = lcp.send
         lcp.onFailed = { [weak self] in self?.fail($0) }
         ipcp.onFailed = { [weak self] in self?.fail($0) }
         lcp.onTerminated = { [weak self] in self?.onTerminated?() }
-        lcp.onOpened = { [weak self] in self?.lcpOpened() }
+        lcp.onOpened = { [weak self] in
+            self?.log?("[ppp] LCP opened; server-requested authentication: \(self?.lcp.peerAuth.map { "\($0)" } ?? "none")")
+            self?.lcpOpened()
+        }
         ipcp.onOpened = { [weak self] in
             guard let self else { return }
             self.onReady?(self.ipcp.config)
@@ -123,6 +130,7 @@ public final class PPPSession {
     private func authFinished(hlak: Data, hadKey: Bool) {
         guard !authDone else { return }
         authDone = true
+        log?("[ppp] authentication finished (key material: \(hadKey), HLAK fingerprint \(EAPClient.fingerprint(hlak))); IPCP not yet started")
         onAuthenticated?(hlak, hadKey)
         ipcp.open()
     }

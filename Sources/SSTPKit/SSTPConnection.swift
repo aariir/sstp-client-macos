@@ -45,6 +45,7 @@ public final class SSTPConnection {
         sstp.hashOverride = configuration.hashOverride
         sstp.hlakVariant = configuration.hlakVariant
         sstp.log = { [weak self] in self?.log?($0) }
+        ppp.log = { [weak self] in self?.log?($0) }
         wire()
     }
 
@@ -95,10 +96,11 @@ public final class SSTPConnection {
         ppp.onAuthenticated = { [weak self] hlak, hadKey in
             guard let self, let cert = self.transport.serverCertificateDER else { return }
             if !hadKey { self.log?("warning: authentication method produced no key material; crypto binding will likely be rejected") }
+            self.log?("PPP auth succeeded -> sending CALL_CONNECTED now (before IPCP)")
             do { try self.sstp.sendCallConnected(serverCertificateDER: cert, hlak: hlak) }
             catch { self.finish(error) }
         }
-        ppp.onReady = { [weak self] cfg in self?.set(.connected(cfg)) }
+        ppp.onReady = { [weak self] cfg in self?.log?("[ppp] IPCP opened"); self?.set(.connected(cfg)) }
         ppp.onIPPacket = { [weak self] in self?.onIPPacket?($0) }
         ppp.onFailed = { [weak self] in self?.finish(PPPError.failed($0)) }
         ppp.onTerminated = { [weak self] in self?.finish(nil) }

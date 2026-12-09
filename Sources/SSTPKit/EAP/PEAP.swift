@@ -5,6 +5,8 @@ import Foundation
 public final class PEAPMethod: EAPMethod {
     public let type = EAPType.peap
     public private(set) var msk: Data?
+    /// Where `msk` came from: "tls-prf" (no cryptobinding) or "peap-csk" (cryptobinding).
+    public private(set) var mskSource = "none"
     public static let maxFragment = 1000
 
     private enum Flag { static let length: UInt8 = 0x80, more: UInt8 = 0x40, start: UInt8 = 0x20 }
@@ -35,6 +37,7 @@ public final class PEAPMethod: EAPMethod {
 
         if flags & Flag.start != 0 {
             startOuterTLV = payload
+            context.debug("PEAP Start: version \(flags & 7), outer TLV bytes \(payload.count)")
             let c = TLSClient(random: context.random)
             let policy = context.trustPolicy
             c.certificateValidator = { TrustEvaluator.validate(chain: $0, policy: policy) }
@@ -62,6 +65,10 @@ public final class PEAPMethod: EAPMethod {
             if tls.isEstablished, msk == nil {
                 msk = tls.exportKeyingMaterial(label: "client EAP encryption", length: 64)
                 tlsKeyMaterial = msk
+                mskSource = "tls-prf"
+                let suite = tls.negotiatedSuiteID.map { String(format: "0x%04X", $0) } ?? "?"
+                context.debug("PEAP TLS established: TLS 1.2, suite \(suite), server session id length \(tls.serverSessionIDLength) (we offer none, so no resumption); tunnel key fingerprint \(EAPClient.fingerprint(msk ?? Data()))")
+                context.tlsKeyLog?(tls.keyLogLine)
             }
             if r.appData.isEmpty { return flush(completion) }
             handleInner(r.appData, outerID: id) { [weak self] reply in
@@ -111,10 +118,11 @@ public final class PEAPMethod: EAPMethod {
     func handleInner(_ data: Data, outerID: UInt8, reply: @escaping (Data?) -> Void) {
         guard let pkt = Self.normalizeInner(data, outerID: outerID) else { return reply(nil) }
         switch pkt.code {
-        case EAPCode.success: innerAuthOK = true; return reply(nil)
-        case EAPCode.failure: return reply(nil)
+        case EAPCode.success: context.debug("PEAP inner EAP-Success"); innerAuthOK = true; return reply(nil)
+        case EAPCode.failure: context.debug("PEAP inner EAP-Failure"); return reply(nil)
         default: break
         }
+        context.debug("PEAP inner EAP \(EAPClient.codeName(pkt.code)) id=\(pkt.id)\(pkt.body.first.map { " type=\($0) (\(EAPClient.typeName($0)))" } ?? "")")
         guard let type = pkt.body.first else { return reply(nil) }
         let body = Data(pkt.body.dropFirst())
         func wrap(_ t: UInt8, _ b: Data) -> Data {
@@ -123,7 +131,6 @@ public final class PEAPMethod: EAPMethod {
         if type == EAPType.extensions {
             return reply(wrap(type, resultTLVResponse(for: body)))
         }
-        context.debug("PEAP inner EAP type \(type), \(body.count) bytes")
         inner.handle(type: type, body: body, id: pkt.id) { [weak self] rtype, result in
             switch result {
             case .response(let b):
@@ -137,7 +144,7 @@ public final class PEAPMethod: EAPMethod {
 
     /// Answers the PEAPv0 Result TLV (and ignores the rest).
     private func resultTLVResponse(for body: Data) -> Data {
-        context.debug("PEAP TLV request, types \(PEAPCryptobinding.tlvTypes(in: body)): \(body.hex)")
+        context.debug("PEAP Result/TLV request (Cryptobinding present: \(PEAPCryptobinding.parseRequest(in: body) != nil)), types \(PEAPCryptobinding.tlvTypes(in: body)): \(body.hex)")
         var extra = Data()
         if context.peapCryptobinding, let req = PEAPCryptobinding.parseRequest(in: body), let tk = tlsKeyMaterial {
             extra = answerCryptobinding(req, tunnelKey: tk)
@@ -163,12 +170,14 @@ public final class PEAPMethod: EAPMethod {
         let want = PEAPCryptobinding.compoundMAC(
             cmk: cmk, tlvWithZeroMAC: PEAPCryptobinding.tlv(subType: 0, nonce: req.nonce, mac: zero), outerTLVData: Data())
         let valid = want == req.mac
+        context.debug("PEAP cryptobinding request: subtype 0, nonce \(req.nonce.prefix(4).hex)..., server MAC \(req.mac.prefix(4).hex)..., ours \(want.prefix(4).hex)...")
         context.debug("PEAP cryptobinding request: server MAC \(valid ? "VALID" : "MISMATCH (ISK/tunnel key differ from server)"); inner keys \(innerKeys == nil ? "absent" : "present"), ISK order \(context.peapISKSwapped ? "recv|send" : "send|recv")")
         var nonce = req.nonce
         nonce[nonce.endIndex - 1] |= 1
         let mac = PEAPCryptobinding.compoundMAC(
             cmk: cmk, tlvWithZeroMAC: PEAPCryptobinding.tlv(subType: 1, nonce: nonce, mac: zero), outerTLVData: startOuterTLV)
         msk = PEAPCryptobinding.compoundSessionKey(ipmk: ipmk).prefix(64)
+        mskSource = "peap-csk"
         return PEAPCryptobinding.tlv(subType: 1, nonce: nonce, mac: mac)
     }
 
