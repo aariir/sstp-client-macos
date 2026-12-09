@@ -3,16 +3,6 @@
 SSTP VPN client for macOS 26+, including EAP/MFA.
 The whole stack (TLS transport, SSTP, PPP, EAP, MS-CHAPv2) is userspace Swift
 
-## Architecture
-
-| Target | Role |
-|---|---|
-| `SSTPKit` | Protocol core: `SSTP/` (HTTP `SSTP_DUPLEX_POST` upgrade, codec, state machine, crypto binding), `PPP/` (LCP, CHAP, EAP, IPCP), `EAP/` (EAP-MSCHAPv2, PEAPv0, EAP-GTC/OTP, pluggable `EAPMethodFactory`), `TLS/` (minimal TLS 1.2 client for the PEAP tunnel, trust policy), `Crypto/` (MD4, MS-CHAPv2, MPPE keys), `IP/` (helper line protocol, MSS clamp) |
-| `SSTPSupport` | utun + SCM_RIGHTS fd passing, `ifconfig`/`route`/`scutil` network setup, privileged helper (client/server/locator), profiles, Keychain, `TunnelSession` (reconnect) |
-| `sstp-cli` | CLI harness and data path; doubles as the privileged helper (`--helper`, `--helper-connect`) |
-| `sstp-menu` | AppKit `NSStatusItem` menu bar app, no entitlements; `scripts/make-app.sh` builds `dist/SSTP Client.app` |
-| `sstp-tests` | Unit tests (custom runner; XCTest not needed) |
-
 ## Security model
 - Connection (TLS/PPP/EAP) runs as the **normal user**, so CAs trusted in the login keychain work.
 - Only a minimal helper runs as root (`sudo` for the CLI; `sudo -n` then `osascript ... with administrator privileges` for the app). 
