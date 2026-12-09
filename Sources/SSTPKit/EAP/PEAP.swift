@@ -1,0 +1,149 @@
+import Foundation
+
+/// PEAPv0 (EAP type 25) with Microsoft-style inner EAP (MSCHAPv2, GTC) and Result TLVs.
+/// Not implemented: cryptobinding TLV, fast reconnect, PEAPv1.
+public final class PEAPMethod: EAPMethod {
+    public let type = EAPType.peap
+    public private(set) var msk: Data?
+    public static let maxFragment = 1000
+
+    private enum Flag { static let length: UInt8 = 0x80, more: UInt8 = 0x40, start: UInt8 = 0x20 }
+
+    private let context: EAPContext
+    private var tls: TLSClient?
+    private var inner: EAPDispatcher!
+    private var incoming = Data()
+    private var outgoing = Data()
+    private var fragmentTotal = 0
+    private var fragmentsSent = 0
+    private var innerAuthOK = false
+
+    public init(context: EAPContext) {
+        self.context = context
+        inner = EAPDispatcher(
+            context: context,
+            factories: [EAPType.mschapv2: { EAPMSCHAPv2Method(context: $0) }, EAPType.gtc: { EAPGTCMethod(context: $0) }],
+            preference: [EAPType.mschapv2, EAPType.gtc],
+            identity: { context.credentials.userName })
+    }
+
+    public func process(request body: Data, id: UInt8, completion: @escaping (EAPMethodResult) -> Void) {
+        guard let flags = body.first else { return completion(.failure("empty PEAP packet")) }
+        var payload = Data(body.dropFirst())
+
+        if flags & Flag.start != 0 {
+            let c = TLSClient(random: context.random)
+            let policy = context.trustPolicy
+            c.certificateValidator = { TrustEvaluator.validate(chain: $0, policy: policy) }
+            tls = c
+            outgoing = c.start()
+            return sendFragment(completion)
+        }
+        guard let tls else { return completion(.failure("PEAP data before Start")) }
+        if flags & Flag.length != 0 {
+            guard payload.count >= 4 else { return completion(.failure("short PEAP length field")) }
+            payload = Data(payload.dropFirst(4))
+        }
+        if payload.isEmpty && incoming.isEmpty && flags & Flag.more == 0 {
+            // Server acknowledging our fragment.
+            return outgoing.isEmpty ? completion(.response(Data([0]))) : sendFragment(completion)
+        }
+        incoming.append(payload)
+        if flags & Flag.more != 0 { return completion(.response(Data([0]))) }
+
+        let message = incoming
+        incoming = Data()
+        do {
+            let r = try tls.receive(message)
+            outgoing.append(r.out)
+            if tls.isEstablished, msk == nil {
+                msk = tls.exportKeyingMaterial(label: "client EAP encryption", length: 64)
+            }
+            if r.appData.isEmpty { return flush(completion) }
+            handleInner(r.appData, outerID: id) { [weak self] reply in
+                guard let self else { return }
+                do {
+                    if let reply { self.outgoing.append(try tls.encrypt(applicationData: reply)) }
+                    self.flush(completion)
+                } catch { completion(.failure("\(error)")) }
+            }
+        } catch {
+            completion(.failure("PEAP TLS: \(error)"))
+        }
+    }
+
+    private func flush(_ completion: @escaping (EAPMethodResult) -> Void) {
+        outgoing.isEmpty ? completion(.response(Data([0]))) : sendFragment(completion)
+    }
+
+    private func sendFragment(_ completion: (EAPMethodResult) -> Void) {
+        if fragmentTotal == 0 { fragmentTotal = outgoing.count; fragmentsSent = 0 }
+        let chunk = outgoing.prefix(Self.maxFragment)
+        outgoing = Data(outgoing.dropFirst(chunk.count))
+        let more = !outgoing.isEmpty
+        var flags: UInt8 = 0
+        var out = Data()
+        if fragmentsSent == 0 && fragmentTotal > Self.maxFragment { flags |= Flag.length }
+        if more { flags |= Flag.more }
+        out.append(flags)
+        if flags & Flag.length != 0 { out.appendBE32(UInt32(fragmentTotal)) }
+        out.append(chunk)
+        fragmentsSent += 1
+        if !more { fragmentTotal = 0 }
+        completion(.response(out))
+    }
+
+    // MARK: tunnelled EAP
+
+    /// Inner packets may arrive with or without the EAP Code/Id/Length header (Microsoft omits it).
+    static func normalizeInner(_ d: Data, outerID: UInt8) -> (code: UInt8, id: UInt8, body: Data)? {
+        guard let first = d.first else { return nil }
+        if d.count >= 4, (1...4).contains(first), Int(d.be16(at: 2)) == d.count {
+            return (first, d[d.startIndex + 1], Data(d.dropFirst(4)))
+        }
+        return (EAPCode.request, outerID, d)
+    }
+
+    func handleInner(_ data: Data, outerID: UInt8, reply: @escaping (Data?) -> Void) {
+        guard let pkt = Self.normalizeInner(data, outerID: outerID) else { return reply(nil) }
+        switch pkt.code {
+        case EAPCode.success: innerAuthOK = true; return reply(nil)
+        case EAPCode.failure: return reply(nil)
+        default: break
+        }
+        guard let type = pkt.body.first else { return reply(nil) }
+        let body = Data(pkt.body.dropFirst())
+        func wrap(_ t: UInt8, _ b: Data) -> Data {
+            PPPControlPacket(code: EAPCode.response, id: pkt.id, data: Data([t]) + b).encode()
+        }
+        if type == EAPType.extensions {
+            return reply(wrap(type, resultTLVResponse(for: body)))
+        }
+        inner.handle(type: type, body: body, id: pkt.id) { [weak self] rtype, result in
+            switch result {
+            case .response(let b):
+                if let m = self?.inner.lastMethod as? EAPMSCHAPv2Method, m.succeeded { self?.innerAuthOK = true }
+                reply(wrap(rtype, b))
+            case .noResponse: reply(nil)
+            case .failure(let m): self?.fail(m); reply(nil)
+            }
+        }
+    }
+
+    /// Answers the PEAPv0 Result TLV (and ignores the rest).
+    private func resultTLVResponse(for body: Data) -> Data {
+        var i = body.startIndex
+        while i + 4 <= body.endIndex {
+            let t = body.be16(at: i - body.startIndex), l = Int(body.be16(at: i - body.startIndex + 2))
+            if t & 0x3fff == 3 {
+                var r = Data(); r.appendBE16(0x8003); r.appendBE16(2); r.appendBE16(innerAuthOK ? 1 : 2)
+                return r
+            }
+            i += 4 + l
+        }
+        return Data()
+    }
+
+    public private(set) var failureReason: String?
+    private func fail(_ m: String) { failureReason = m }
+}
