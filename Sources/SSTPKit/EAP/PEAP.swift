@@ -144,7 +144,7 @@ public final class PEAPMethod: EAPMethod {
 
     /// Answers the PEAPv0 Result TLV (and ignores the rest).
     private func resultTLVResponse(for body: Data) -> Data {
-        context.debug("PEAP Result/TLV request (Cryptobinding present: \(PEAPCryptobinding.parseRequest(in: body) != nil)), types \(PEAPCryptobinding.tlvTypes(in: body)): \(body.hex)")
+        context.debug("PEAP Result/TLV request (Cryptobinding present: \(PEAPCryptobinding.parseRequest(in: body) != nil)), types \(PEAPCryptobinding.tlvTypes(in: body)): \(UnsafeDiagnostics.sensitive(body.hex))")
         var extra = Data()
         if context.peapCryptobinding, let req = PEAPCryptobinding.parseRequest(in: body), let tk = tlsKeyMaterial {
             extra = answerCryptobinding(req, tunnelKey: tk)
@@ -170,7 +170,7 @@ public final class PEAPMethod: EAPMethod {
         let want = PEAPCryptobinding.compoundMAC(
             cmk: cmk, tlvWithZeroMAC: PEAPCryptobinding.tlv(subType: 0, nonce: req.nonce, mac: zero), outerTLVData: Data())
         let valid = want == req.mac
-        context.debug("PEAP cryptobinding request: subtype 0, nonce \(req.nonce.prefix(4).hex)..., server MAC \(req.mac.prefix(4).hex)..., ours \(want.prefix(4).hex)...")
+        context.debug("PEAP cryptobinding request: subtype 0, nonce \(UnsafeDiagnostics.sensitive(req.nonce.prefix(4).hex)), server MAC \(UnsafeDiagnostics.sensitive(req.mac.prefix(4).hex)), ours \(UnsafeDiagnostics.sensitive(want.prefix(4).hex))")
         context.debug("PEAP cryptobinding request: server MAC \(valid ? "VALID" : "MISMATCH (ISK/tunnel key differ from server)"); inner keys \(innerKeys == nil ? "absent" : "present"), ISK order \(context.peapISKSwapped ? "recv|send" : "send|recv")")
         var nonce = req.nonce
         nonce[nonce.endIndex - 1] |= 1
