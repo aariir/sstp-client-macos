@@ -1,5 +1,6 @@
 import Foundation
 import SSTPKit
+import SSTPSupport
 
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
@@ -18,7 +19,10 @@ func usage() -> Never {
     exit(2)
 }
 
-if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--helper" { HelperServer.run() }
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--helper" { HelperServer.runStdin() }
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--helper-connect", let u = UInt32(CommandLine.arguments[3]) {
+    HelperServer.runConnect(path: CommandLine.arguments[2], uid: uid_t(u))
+}
 
 var args = Array(CommandLine.arguments.dropFirst())
 guard !args.isEmpty, !args[0].hasPrefix("-") else { usage() }
@@ -100,7 +104,7 @@ if isRoot, let su = ProcessInfo.processInfo.environment["SUDO_USER"] {
 if !noTun && !wantTun { print("note: --no-helper and not root, so no utun interface/routes/DNS will be created") }
 if wantTun && !isRoot {
     print("sstp-cli: asking for administrator rights (sudo) for network setup only; the VPN connection itself runs as you.")
-    do { helper = try HelperClient() } catch { print("cannot start the sudo helper: \(error)"); exit(1) }
+    do { helper = try HelperClient.startWithSudo(onLog: { print("[helper] \($0)") }) } catch { print("cannot start the sudo helper: \(error)"); exit(1) }
 }
 
 func teardown() {
@@ -110,16 +114,8 @@ func teardown() {
 }
 
 func setupViaHelper(_ h: HelperClient, _ c: IPConfig) throws -> Utun {
-    let u = try h.createUtun()
+    let (u, servers) = try h.configureTunnel(ip: c, serverHost: host, options: netOpts)
     utun = u
-    let local = c.address.description
-    let peer = c.peerAddress.isZero ? local : c.peerAddress.description
-    try h.send(.address(local: local, peer: peer, mtu: netOpts.mtu))
-    if netOpts.defaultRoute { for ip in NetConfig.resolveIPv4(host) { try h.send(.hostRoute(ip)) } }
-    for cidr in netOpts.routes { try h.send(.route(cidr: cidr)) }
-    if netOpts.defaultRoute { try h.send(.defaultRoute) }
-    let servers = netOpts.dns.isEmpty ? c.dns.map { $0.description } : netOpts.dns
-    if !netOpts.noDNS, !servers.isEmpty { try h.send(.dns(servers: servers, domains: netOpts.dnsDomains)) }
     print("[net] helper configured \(u.name): routes \(netOpts.routes + (netOpts.defaultRoute ? ["default"] : [])), DNS \(servers)")
     return u
 }

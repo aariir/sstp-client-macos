@@ -110,7 +110,7 @@ enum PPPTests {
         }
 
         test("HelperCommand.validatesAndRoundTrips") {
-            let good: [HelperCommand] = [.utun, .quit, .defaultRoute, .address(local: "10.1.2.3", peer: "10.1.2.1", mtu: 1400),
+            let good: [HelperCommand] = [.utun, .quit, .reset, .defaultRoute, .address(local: "10.1.2.3", peer: "10.1.2.1", mtu: 1400),
                 .route(cidr: "10.0.0.0/8"), .hostRoute("203.0.113.5"),
                 .dns(servers: ["10.0.0.1", "10.0.0.2"], domains: ["corp.example"]), .dns(servers: ["10.0.0.1"], domains: [])]
             for c in good { eq(HelperCommand.parse(c.line), c) }
