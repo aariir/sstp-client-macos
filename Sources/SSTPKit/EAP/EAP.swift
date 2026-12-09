@@ -120,7 +120,7 @@ public final class EAPClient {
         case EAPCode.success:
             finished = true
             if let msk = dispatcher.lastMethod?.msk {
-                onResult?(.success(hlak: CryptoBinding.normalizeHLAK(msk), hadKey: true))
+                onResult?(.success(hlak: msk, hadKey: true))
             } else {
                 onResult?(.success(hlak: Data(repeating: 0, count: 32), hadKey: false))
             }

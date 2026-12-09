@@ -14,6 +14,11 @@ public final class SSTPProtocol {
     /// Called once the server accepted the call; PPP negotiation may begin.
     public var onCallAccepted: (() -> Void)?
     public var onClosed: ((Error?) -> Void)?
+    /// Secret-free diagnostics (message dumps without key material).
+    public var log: ((String) -> Void)?
+    /// Diagnostics: force a hash protocol (1 = SHA1, 2 = SHA256) instead of the strongest offered.
+    public var hashOverride: UInt8?
+    public var hlakVariant: HLAKVariant = .standard
 
     public static let echoIdleInterval = 60
     public static let echoTimeout = 180
@@ -43,8 +48,11 @@ public final class SSTPProtocol {
         guard state == .negotiating, let nonce = serverNonce, let hp = hashProtocol else {
             throw SSTPError.malformed("CALL_CONNECTED in state \(state)")
         }
-        onSend?(CryptoBinding.buildCallConnected(nonce: nonce, serverCertificateDER: serverCertificateDER,
-                                                 hashProtocol: hp, hlak: hlak))
+        let pkt = CryptoBinding.buildCallConnected(nonce: nonce, serverCertificateDER: serverCertificateDER,
+                                                   hashProtocol: hp, hlak: hlakVariant.apply(hlak))
+        log?("sending CALL_CONNECTED (\(pkt.count) bytes, hash protocol \(hp), HLAK input \(hlak.count) bytes, variant \(hlakVariant.rawValue)): \(pkt.prefix(80).hex) mac=\(pkt.suffix(32).hex)")
+        log?("  server certificate \(serverCertificateDER.count) bytes, sha1=\(CryptoBinding.sha1Hex(serverCertificateDER)) sha256=\(CryptoBinding.sha256Hex(serverCertificateDER))")
+        onSend?(pkt)
         state = .connected
     }
 
@@ -91,12 +99,17 @@ public final class SSTPProtocol {
             guard state == .connectRequested, let cbr = m.attribute(.cryptoBindingRequest), cbr.count >= 36 else {
                 return close(SSTPProtocolError.unexpected("bad CALL_CONNECT_ACK"))
             }
-            hashProtocol = CryptoBinding.chooseHash(serverBitmask: cbr[cbr.startIndex + 3])
+            let offered = cbr[cbr.startIndex + 3]
+            hashProtocol = CryptoBinding.chooseHash(serverBitmask: offered)
+            if let o = hashOverride, offered & o != 0 { hashProtocol = o }
+            log?("CALL_CONNECT_ACK: \(m.encode().hex)")
+            log?("  crypto binding request: \(cbr.count) bytes, hash bitmask offered 0x\(String(offered, radix: 16)), chosen \(hashProtocol.map { String($0) } ?? "none"), nonce \(cbr.dropFirst(4).prefix(32).hex)")
             guard hashProtocol != nil else { return close(SSTPProtocolError.unexpected("no common hash protocol")) }
             serverNonce = Data(cbr[(cbr.startIndex + 4)..<(cbr.startIndex + 36)])
             state = .negotiating
             onCallAccepted?()
         case .callConnectNak, .callAbort:
+            log?("received \(t): \(m.encode().hex)")
             close(SSTPProtocolError.rejected(Self.statusText(m)))
         case .callDisconnect:
             send(SSTPControlMessage(type: SSTPMessageType.callDisconnectAck.rawValue))

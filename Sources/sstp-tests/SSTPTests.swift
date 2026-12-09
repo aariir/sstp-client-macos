@@ -49,6 +49,29 @@ enum SSTPTests {
             }
         }
 
+        test("SSTP.hlakFromLongMSKUsesFirst32AndHashOverride") {
+            let msk = Data((0..<64).map { UInt8($0) })
+            let nonce = Data(repeating: 9, count: 32), cert = Data("c".utf8)
+            let a = CryptoBinding.buildCallConnected(nonce: nonce, serverCertificateDER: cert, hashProtocol: 1, hlak: msk)
+            let b = CryptoBinding.buildCallConnected(nonce: nonce, serverCertificateDER: cert, hashProtocol: 1, hlak: msk.prefix(32))
+            eq(a, b)
+            eq(HLAKVariant.swapped.apply(msk).prefix(1), Data([32]))
+            eq(HLAKVariant.second.apply(msk).count, 32)
+
+            // Server offers both hashes: default picks SHA256, override picks SHA1 and logs the dump.
+            for (ov, want) in [(nil, UInt8(2)), (UInt8(1), UInt8(1))] as [(UInt8?, UInt8)] {
+                let s = SSTPProtocol()
+                var sent: [Data] = [], logs: [String] = []
+                s.onSend = { sent.append($0) }; s.log = { logs.append($0) }; s.hashOverride = ov
+                s.start()
+                var cbr = Data([0, 0, 0, 3]); cbr.append(nonce)
+                s.receive(SSTPControlMessage(type: 2, attributes: [SSTPAttribute(id: 4, value: cbr)]).encode())
+                try! s.sendCallConnected(serverCertificateDER: cert, hlak: msk)
+                eq(sent.last![15], want)
+                ok(logs.contains { $0.contains("bitmask offered 0x3") })
+            }
+        }
+
         test("SSTP.protocolHandshakeAndEcho") {
             let s = SSTPProtocol()
             var sent: [Data] = []

@@ -2,9 +2,25 @@ import Foundation
 import CryptoKit
 
 /// SSTP crypto binding (MS-SSTP 3.2.5.2).
+/// Experimental HLAK derivations for diagnosing interoperability; `.standard` is per MS-SSTP.
+public enum HLAKVariant: String {
+    case standard, swapped, second
+
+    func apply(_ key: Data) -> Data {
+        guard key.count >= 64 else { return key }
+        switch self {
+        case .standard: return key
+        case .swapped: return key[(key.startIndex + 32)..<(key.startIndex + 64)] + key[key.startIndex..<(key.startIndex + 32)]
+        case .second: return Data(key[(key.startIndex + 32)..<(key.startIndex + 64)])
+        }
+    }
+}
+
 public enum CryptoBinding {
     public static let hashSHA1: UInt8 = 0x01
     public static let hashSHA256: UInt8 = 0x02
+    public static func sha1Hex(_ d: Data) -> String { Data(Insecure.SHA1.hash(data: d)).hex }
+    public static func sha256Hex(_ d: Data) -> String { Data(SHA256.hash(data: d)).hex }
     static let cmkSeed = Data("SSTP inner method derived CMK".utf8)
 
     /// Picks the strongest hash protocol the server offered in its bitmask.
