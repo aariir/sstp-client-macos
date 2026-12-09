@@ -89,5 +89,24 @@ enum PPPTests {
             eq(count, 10)
             ok(failure != nil)
         }
+
+        test("TCPClamp.rewritesMSSAndChecksum") {
+            func syn(mss: Int) -> Data {
+                var ip = Data([0x45, 0, 0, 44, 0, 1, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2])
+                var tcp = Data([0x30, 0x39, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x60, 0x02, 0xff, 0xff, 0, 0, 0, 0, 2, 4, UInt8(mss >> 8), UInt8(mss & 255)])
+                var pkt = ip + tcp
+                let c = TCPClamp.tcpChecksum(pkt, ipHeaderLength: 20)
+                tcp[16] = UInt8(c >> 8); tcp[17] = UInt8(c & 255)
+                ip.append(tcp); pkt = ip
+                return pkt
+            }
+            let out = TCPClamp.clampMSS(syn(mss: 1460), maxMSS: 1360)
+            eq(Int(out[42]) << 8 | Int(out[43]), 1360)
+            // checksum verifies: summing the segment incl. stored checksum with the pseudo header gives 0xffff -> ~ == 0
+            var z = out; z[36] = 0; z[37] = 0
+            let want = TCPClamp.tcpChecksum(z, ipHeaderLength: 20)
+            eq(Int(out[36]) << 8 | Int(out[37]), Int(want))
+            eq(TCPClamp.clampMSS(syn(mss: 1200), maxMSS: 1360), syn(mss: 1200))
+        }
     }
 }
