@@ -36,7 +36,9 @@ scripts/make-app.sh [--sign [IDENTITY]] && open "dist/SSTP Client.app"
 | `--unsafe-diagnostics` + `--insecure`, `--tls-keylog F`, `--hash`, `--hlak`, `--peap-cb`, `--peap-isk` | interop experiments only, loud warning, may expose key material |
 
 ## Known limitations
-- Limitations: IPv4 only; no EAP-TLS/IPv6CP; PEAP uses an in-house TLS 1.2 client (RSA key exchange + AES-CBC only, fails with a clear error otherwise); not in System Settings > VPN; admin elevation per connect; the helper cannot prove its integrity if the app bundle is user-writable; builds are not notarized. The earlier Network Extension/SwiftUI prototype was removed from the tree (git history keeps it). Details: [docs/APPS.md](docs/APPS.md).
+- Limitations: IPv4 only; no EAP-TLS/IPv6CP
+- PEAP uses an in-house TLS 1.2 client (RSA key exchange + AES-CBC only, fails with a clear error otherwise)
+- Not in System Settings > VPN, admin elevation needed per connect.
 
 ## License
 MIT, see `LICENSE`.
