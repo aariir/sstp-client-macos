@@ -1,0 +1,130 @@
+import Foundation
+import SSTPKit
+
+/// Interface address, routes and DNS for the CLI. Only what we successfully added is removed again.
+final class NetConfig {
+    struct Options {
+        var routes: [String] = []
+        var defaultRoute = false
+        var dns: [String] = []
+        var dnsDomains: [String] = []
+        var noDNS = false
+        var mtu = 1400
+    }
+
+    private let log: (String) -> Void
+    private let utunName: String
+    private var addedRoutes: [[String]] = []       // `route` argument lists (without the verb) we added
+    private var dnsKey: String?
+    private var cleaned = false
+
+    init(utunName: String, log: @escaping (String) -> Void) { self.utunName = utunName; self.log = log }
+
+    @discardableResult
+    private func run(_ path: String, _ args: [String], input: String? = nil) -> (status: Int32, out: String) {
+        log("$ \(path) \(args.joined(separator: " "))")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe; p.standardError = pipe
+        let inPipe = Pipe()
+        if input != nil { p.standardInput = inPipe }
+        do { try p.run() } catch { return (-1, "\(error)") }
+        if let input { inPipe.fileHandleForWriting.write(Data(input.utf8)); inPipe.fileHandleForWriting.closeFile() }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    private func route(_ args: [String]) {
+        let r = run("/sbin/route", ["-n", "add"] + args)
+        if r.status == 0 { addedRoutes.append(args) }
+        else { log("route add \(args.joined(separator: " ")) failed (not removed later): \(r.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
+    }
+
+    func apply(ip: IPConfig, serverHost: String, options o: Options) {
+        let local = ip.address.description
+        let peer = ip.peerAddress.isZero ? local : ip.peerAddress.description
+        run("/sbin/ifconfig", [utunName, "inet", local, peer, "netmask", "255.255.255.255", "mtu", String(o.mtu), "up"])
+
+        if o.defaultRoute { protectServer(serverHost) }
+        for cidr in o.routes { route(["-net", cidr, "-interface", utunName]) }
+        if o.defaultRoute {
+            route(["-net", "0.0.0.0/1", "-interface", utunName])
+            route(["-net", "128.0.0.0/1", "-interface", utunName])
+        }
+        if o.routes.isEmpty && !o.defaultRoute {
+            log("no --routes / --default-route given: only the tunnel address \(local) is reachable")
+        }
+
+        let servers = o.dns.isEmpty ? ip.dns.map { $0.description } : o.dns
+        if !o.noDNS, !servers.isEmpty { setDNS(servers, domains: o.dnsDomains) }
+    }
+
+    /// Keep the path to the VPN server outside the tunnel when everything else is routed into it.
+    private func protectServer(_ host: String) {
+        let g = run("/sbin/route", ["-n", "get", "default"]).out
+        func field(_ k: String) -> String? {
+            g.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { $0.hasPrefix(k + ":") }.map { String($0.dropFirst(k.count + 1)).trimmingCharacters(in: .whitespaces) }
+        }
+        let gw = field("gateway"), iface = field("interface")
+        guard gw != nil || iface != nil else { return log("cannot determine the original default route; server host route NOT added") }
+        for ip in resolveIPv4(host) {
+            route(["-host", ip] + (gw != nil ? [gw!] : ["-interface", iface!]))
+        }
+    }
+
+    private func resolveIPv4(_ host: String) -> [String] {
+        var hints = addrinfo(); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return [] }
+        defer { freeaddrinfo(res) }
+        var out: [String] = []
+        var cur: UnsafeMutablePointer<addrinfo>? = first
+        while let a = cur {
+            var addr = sockaddr_in()
+            memcpy(&addr, a.pointee.ai_addr, MemoryLayout<sockaddr_in>.size)
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var sin = addr.sin_addr
+            inet_ntop(AF_INET, &sin, &buf, socklen_t(buf.count))
+            let s = String(cString: buf)
+            if !out.contains(s) { out.append(s) }
+            cur = a.pointee.ai_next
+        }
+        return out
+    }
+
+    private func setDNS(_ servers: [String], domains: [String]) {
+        let key = "State:/Network/Service/sstp-cli-\(getpid())/DNS"
+        // Empty match domain makes this resolver apply to all names; --dns-domain narrows it (split DNS).
+        let match = domains.isEmpty ? "\"\"" : domains.joined(separator: " ")
+        let script = """
+        d.init
+        d.add ServerAddresses * \(servers.joined(separator: " "))
+        d.add SupplementalMatchDomains * \(match)
+        d.add InterfaceName \(utunName)
+        set \(key)
+
+        """
+        let r = run("/usr/sbin/scutil", [], input: script)
+        if r.status == 0 { dnsKey = key; log("DNS set via scutil: \(servers.joined(separator: ", ")) (\(domains.isEmpty ? "all domains" : domains.joined(separator: ", ")))") }
+        else { log("scutil DNS setup failed: \(r.out)") }
+    }
+
+    func cleanup() {
+        guard !cleaned else { return }
+        cleaned = true
+        if let key = dnsKey {
+            run("/usr/sbin/scutil", [], input: "remove \(key)\n")
+            dnsKey = nil
+        }
+        for args in addedRoutes.reversed() {
+            var del = args
+            if del.first == "-net" || del.first == "-host" { /* same selector works for delete */ }
+            run("/sbin/route", ["-n", "delete"] + del)
+        }
+        addedRoutes.removeAll()
+    }
+}
