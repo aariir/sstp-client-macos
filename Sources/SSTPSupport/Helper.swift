@@ -199,7 +199,7 @@ public enum HelperLocator {
         }
         var warnings: [String] = []
         if st.st_uid != 0 {
-            warnings.append("helper is owned by uid \(st.st_uid), not root: any process running as you could replace it before the next elevation (see README trust model)")
+            warnings.append("helper is owned by uid \(st.st_uid), not root: any process running as you could replace it before the next elevation")
         }
         return warnings
     }

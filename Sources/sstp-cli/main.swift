@@ -82,7 +82,7 @@ while !args.isEmpty {
     }
 }
 if user.isEmpty { usage() }
-if !usedUnsafe.isEmpty && !unsafeDiag { die("\(usedUnsafe.joined(separator: ", ")) are unsafe diagnostic options; add --unsafe-diagnostics to use them (see README)") }
+if !usedUnsafe.isEmpty && !unsafeDiag { die("\(usedUnsafe.joined(separator: ", ")) are unsafe diagnostic options; add --unsafe-diagnostics to use them") }
 if unsafeDiag {
     UnsafeDiagnostics.enabled = true
     FileHandle.standardError.write(Data("""
