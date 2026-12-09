@@ -41,6 +41,11 @@ enum EAPTests {
             c.receive(PPPControlPacket(code: 3, id: 3).encode())
             guard case .success(let hlak, let hadKey)? = result else { ok(false, "no success"); return }
             eq(CryptoBinding.normalizeHLAK(hlak).count, 32); ok(hadKey)
+            // Bare EAP-MSCHAPv2 MSK: peer MasterSendKey | MasterReceiveKey | 32 zeros; HLAK = first 32 bytes.
+            let keys = MSCHAPv2.clientSessionKeys(password: "clientPass", ntResponse: ntResp)
+            eq(hlak, keys.masterSendKey + keys.masterReceiveKey + Data(repeating: 0, count: 32))
+            eq(CryptoBinding.normalizeHLAK(hlak), keys.sstpClientHLAK)
+            eq(HLAKVariant.swap16.apply(hlak).prefix(32), keys.masterReceiveKey + keys.masterSendKey)
         }
 
         test("EAP.badServerAuthenticatorFails") {

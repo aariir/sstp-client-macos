@@ -4,11 +4,17 @@ import CryptoKit
 /// SSTP crypto binding (MS-SSTP 3.2.5.2).
 /// Experimental HLAK derivations for diagnosing interoperability; `.standard` is per MS-SSTP.
 public enum HLAKVariant: String {
-    case standard, swapped, second
+    /// `swap16` exchanges the two 16-byte halves of the first 32 bytes (MS-CHAPv2 send|recv vs recv|send).
+    case standard, swapped, second, swap16
 
     func apply(_ key: Data) -> Data {
+        if self == .swap16, key.count >= 32 {
+            let s = key.startIndex
+            return key[(s + 16)..<(s + 32)] + key[s..<(s + 16)] + key.dropFirst(32)
+        }
         guard key.count >= 64 else { return key }
         switch self {
+        case .swap16: return key
         case .standard: return key
         case .swapped: return key[(key.startIndex + 32)..<(key.startIndex + 64)] + key[key.startIndex..<(key.startIndex + 32)]
         case .second: return Data(key[(key.startIndex + 32)..<(key.startIndex + 64)])
