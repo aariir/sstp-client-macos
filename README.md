@@ -1,7 +1,6 @@
 # sstp-client-macos
 
-SSTP VPN client for macOS 26+, including EAP/MFA.
-The whole stack (TLS transport, SSTP, PPP, EAP, MS-CHAPv2) is userspace Swift
+SSTP VPN client for macOS.
 
 ## Security model
 - Connection (TLS/PPP/EAP) runs as the **normal user**, so CAs trusted in the login keychain work.
