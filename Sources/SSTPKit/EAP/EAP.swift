@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum EAPCode { public static let request: UInt8 = 1, response: UInt8 = 2, success: UInt8 = 3, failure: UInt8 = 4 }
 public enum EAPType {
@@ -28,6 +29,8 @@ public final class EAPContext {
     public var debug: (String) -> Void = { _ in }
     /// Answer a PEAP cryptobinding TLV request (MS-PEAP) when the server sends one.
     public var peapCryptobinding = true
+    /// Receives NSS key-log lines for the PEAP TLS tunnel (contains the master secret; opt-in diagnostics only).
+    public var tlsKeyLog: ((String) -> Void)?
     /// Diagnostics: use InnerMPPERecvKey | InnerMPPESendKey as the PEAP ISK instead of Send | Recv.
     public var peapISKSwapped = false
 
@@ -103,6 +106,7 @@ public final class EAPClient {
     public var send: ((Data) -> Void)?
     public var onResult: ((Result) -> Void)?
     public let dispatcher: EAPDispatcher
+    private let context: EAPContext
     private var lastID: Int = -1
     private var lastResponse: Data?
     private var finished = false
@@ -114,6 +118,7 @@ public final class EAPClient {
     }
 
     public init(context: EAPContext, factories: [UInt8: EAPMethodFactory] = EAPClient.defaultFactories()) {
+        self.context = context
         dispatcher = EAPDispatcher(context: context, factories: factories,
                                    preference: [EAPType.peap, EAPType.mschapv2, EAPType.gtc],
                                    identity: { context.outerIdentity ?? context.credentials.userName })
@@ -121,10 +126,13 @@ public final class EAPClient {
 
     public func receive(_ payload: Data) {
         guard !finished, let p = PPPControlPacket.parse(payload) else { return }
+        context.debug("EAP <- \(Self.codeName(p.code)) id=\(p.id)\(p.data.first.map { " type=\($0) (\(Self.typeName($0)))" } ?? "")")
         switch p.code {
         case EAPCode.request: handleRequest(p)
         case EAPCode.success:
             finished = true
+            let peap = dispatcher.lastMethod as? PEAPMethod
+            context.debug("EAP-Success; last method \(dispatcher.lastMethod.map { "type \($0.type)" } ?? "none"); key source: \(peap?.mskSource ?? "none"); MSK fingerprint \(dispatcher.lastMethod?.msk.map { Self.fingerprint($0) } ?? "-")")
             if let msk = dispatcher.lastMethod?.msk {
                 onResult?(.success(hlak: msk, hadKey: true))
             } else {
@@ -137,6 +145,18 @@ public final class EAPClient {
         }
     }
 
+    static func codeName(_ c: UInt8) -> String {
+        switch c { case 1: return "Request"; case 2: return "Response"; case 3: return "Success"; case 4: return "Failure"; default: return "code\(c)" }
+    }
+
+    static func typeName(_ t: UInt8) -> String {
+        switch t { case 1: return "Identity"; case 2: return "Notification"; case 3: return "Nak"; case 6: return "GTC"
+        case 13: return "TLS"; case 25: return "PEAP"; case 26: return "MSCHAPv2"; case 33: return "Extensions/TLV"; default: return "?" }
+    }
+
+    /// First 4 bytes of SHA256 over the first 32 key bytes: enough to compare runs, useless as a secret.
+    static func fingerprint(_ key: Data) -> String { Data(SHA256.hash(data: key.prefix(32))).prefix(4).hex }
+
     private func handleRequest(_ p: PPPControlPacket) {
         guard let type = p.data.first else { return }
         if Int(p.id) == lastID, let r = lastResponse { send?(r); return }
@@ -147,6 +167,7 @@ public final class EAPClient {
             switch result {
             case .response(let body):
                 let pkt = PPPControlPacket(code: EAPCode.response, id: p.id, data: Data([rtype]) + body).encode()
+                self.context.debug("EAP -> Response id=\(p.id) type=\(rtype) (\(Self.typeName(rtype))), \(body.count) bytes")
                 self.lastResponse = pkt
                 self.send?(pkt)
             case .noResponse: break

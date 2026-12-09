@@ -5,7 +5,7 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
     usage: sstp-cli <host> -u <user> [-p <password>] [--port 443] [--auth eap|mschapv2|any]
                     [--pin <sha256-hex>] [--insecure]
-                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--hash sha1|sha256] [--hlak standard|swapped|second]
+                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--tls-keylog file] [--hash sha1|sha256] [--hlak standard|swapped|second]
     Password defaults to $SSTP_PASSWORD or an interactive prompt. Prints negotiated IP settings, then
     stays connected (no routes are installed); Ctrl-C disconnects.
 
@@ -19,6 +19,7 @@ let host = args.removeFirst()
 var user = "", password = ProcessInfo.processInfo.environment["SSTP_PASSWORD"]
 var port: UInt16 = 443, auth = "any", pin: String?, insecure = false, verbose = false
 var peapCB = true, peapSwap = false
+var tlsKeylog: String?
 var hashOv: UInt8?, hlakVar = HLAKVariant.standard
 while !args.isEmpty {
     let a = args.removeFirst()
@@ -32,6 +33,7 @@ while !args.isEmpty {
     case "--insecure": insecure = true
     case "--verbose": verbose = true
     case "--peap-cb": peapCB = val() != "off"
+    case "--tls-keylog": tlsKeylog = val()
     case "--peap-isk": peapSwap = val() == "recvsend"
     case "--hash": hashOv = val() == "sha1" ? 1 : 2
     case "--hlak": hlakVar = HLAKVariant(rawValue: val()) ?? HLAKVariant.standard
@@ -55,11 +57,17 @@ let methods: [PPPAuthMethod] = auth == "eap" ? [.eap] : auth == "mschapv2" ? [.m
 var ppp = PPPConfig(userName: user, password: password!, authMethods: methods, trustPolicy: policy,
                     challengeHandler: { p, done in DispatchQueue.global().async { done(prompt(p)) } },
                     notificationHandler: { print("server: \($0)") })
-var cfg = SSTPConfiguration(host: host, port: port, ppp: ppp, trustPolicy: policy)
-cfg.hashOverride = hashOv; cfg.hlakVariant = hlakVar
 ppp.eapContext.peapCryptobinding = peapCB
 ppp.eapContext.peapISKSwapped = peapSwap
-if verbose { ppp.eapContext.debug = { print("[eap] \($0)") } }
+if let keylog = tlsKeylog {
+    ppp.eapContext.tlsKeyLog = { line in
+        if let h = FileHandle(forWritingAtPath: keylog) ?? { FileManager.default.createFile(atPath: keylog, contents: nil); return FileHandle(forWritingAtPath: keylog) }() {
+            h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); h.closeFile()
+        }
+    }
+}
+var cfg = SSTPConfiguration(host: host, port: port, ppp: ppp, trustPolicy: policy)
+cfg.hashOverride = hashOv; cfg.hlakVariant = hlakVar
 let conn = SSTPConnection(configuration: cfg)
 conn.log = { msg in if verbose || !msg.hasPrefix("  ") && !msg.hasPrefix("CALL_") && !msg.hasPrefix("sending") && !msg.hasPrefix("received") { print("[log] \(msg)") } }
 conn.onState = { s in
