@@ -40,7 +40,7 @@ enum EAPTests {
             eq(sent[3].data, Data([26, 3]))
             c.receive(PPPControlPacket(code: 3, id: 3).encode())
             guard case .success(let hlak, let hadKey)? = result else { ok(false, "no success"); return }
-            eq(hlak.count, 32); ok(hadKey)
+            eq(CryptoBinding.normalizeHLAK(hlak).count, 32); ok(hadKey)
         }
 
         test("EAP.badServerAuthenticatorFails") {

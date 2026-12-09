@@ -52,6 +52,9 @@ Known limitations:
 - The extension cannot prompt for an OTP: GTC challenges currently get an empty answer there. Next step is an app↔extension channel (`sendProviderMessage`) to prompt in the menu bar UI.
 - Reconnect is simple exponential backoff (5 tries).
 
+## Debugging crypto-binding rejections
+`sstp-cli ... --verbose` dumps the server's Crypto Binding Request (offered hash bitmask, nonce), the CALL_CONNECTED we send (no keys; MAC and cert hashes only) and any ABORT/NAK. If the server aborts with `attribute 3 status 0x4`, try in turn: `--hash sha1`, `--hash sha256`, `--hlak swapped`, `--hlak second` (alternative EAP MSK halves; default is MS-SSTP's first 32 bytes of the MSK).
+
 ## Next steps for testing against your server
 1. `swift run sstp-cli <server> -u <user> --auth eap` (add `--insecure` first if trust fails, then fix trust). Share the `[log]` output and failure message.
 2. If auth fails, note the EAP type the server requests (logged in the failure text) to decide which method to add.

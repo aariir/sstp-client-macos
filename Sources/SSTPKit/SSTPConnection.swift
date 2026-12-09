@@ -6,6 +6,9 @@ public struct SSTPConfiguration {
     public var ppp: PPPConfig
     /// Validation of the SSTP server's HTTPS certificate.
     public var trustPolicy: ServerTrustPolicy
+    /// Diagnostics for interoperability debugging (see `sstp-cli --hash/--hlak`).
+    public var hashOverride: UInt8?
+    public var hlakVariant: HLAKVariant = .standard
 
     public init(host: String, port: UInt16 = 443, ppp: PPPConfig, trustPolicy: ServerTrustPolicy = .system(hostname: nil)) {
         self.host = host; self.port = port; self.ppp = ppp; self.trustPolicy = trustPolicy
@@ -39,6 +42,9 @@ public final class SSTPConnection {
         transport = SSTPTransport(host: configuration.host, port: configuration.port,
                                   trustPolicy: configuration.trustPolicy, queue: queue)
         ppp = PPPSession(config: configuration.ppp)
+        sstp.hashOverride = configuration.hashOverride
+        sstp.hlakVariant = configuration.hlakVariant
+        sstp.log = { [weak self] in self?.log?($0) }
         wire()
     }
 

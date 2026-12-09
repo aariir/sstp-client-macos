@@ -5,6 +5,7 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
     usage: sstp-cli <host> -u <user> [-p <password>] [--port 443] [--auth eap|mschapv2|any]
                     [--pin <sha256-hex>] [--insecure]
+                    [--verbose] [--hash sha1|sha256] [--hlak standard|swapped|second]
     Password defaults to $SSTP_PASSWORD or an interactive prompt. Prints negotiated IP settings, then
     stays connected (no routes are installed); Ctrl-C disconnects.
 
@@ -16,7 +17,8 @@ var args = Array(CommandLine.arguments.dropFirst())
 guard !args.isEmpty, !args[0].hasPrefix("-") else { usage() }
 let host = args.removeFirst()
 var user = "", password = ProcessInfo.processInfo.environment["SSTP_PASSWORD"]
-var port: UInt16 = 443, auth = "any", pin: String?, insecure = false
+var port: UInt16 = 443, auth = "any", pin: String?, insecure = false, verbose = false
+var hashOv: UInt8?, hlakVar = HLAKVariant.standard
 while !args.isEmpty {
     let a = args.removeFirst()
     func val() -> String { if args.isEmpty { usage() }; return args.removeFirst() }
@@ -27,6 +29,9 @@ while !args.isEmpty {
     case "--auth": auth = val()
     case "--pin": pin = val()
     case "--insecure": insecure = true
+    case "--verbose": verbose = true
+    case "--hash": hashOv = val() == "sha1" ? 1 : 2
+    case "--hlak": hlakVar = HLAKVariant(rawValue: val()) ?? HLAKVariant.standard
     default: usage()
     }
 }
@@ -47,8 +52,10 @@ let methods: [PPPAuthMethod] = auth == "eap" ? [.eap] : auth == "mschapv2" ? [.m
 let ppp = PPPConfig(userName: user, password: password!, authMethods: methods, trustPolicy: policy,
                     challengeHandler: { p, done in DispatchQueue.global().async { done(prompt(p)) } },
                     notificationHandler: { print("server: \($0)") })
-let conn = SSTPConnection(configuration: SSTPConfiguration(host: host, port: port, ppp: ppp, trustPolicy: policy))
-conn.log = { print("[log] \($0)") }
+var cfg = SSTPConfiguration(host: host, port: port, ppp: ppp, trustPolicy: policy)
+cfg.hashOverride = hashOv; cfg.hlakVariant = hlakVar
+let conn = SSTPConnection(configuration: cfg)
+conn.log = { msg in if verbose || !msg.hasPrefix("  ") && !msg.hasPrefix("CALL_") && !msg.hasPrefix("sending") && !msg.hasPrefix("received") { print("[log] \(msg)") } }
 conn.onState = { s in
     switch s {
     case .connected(let c): print("CONNECTED: \(c)")
