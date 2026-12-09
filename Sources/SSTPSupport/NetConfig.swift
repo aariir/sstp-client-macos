@@ -2,14 +2,15 @@ import Foundation
 import SSTPKit
 
 /// Interface address, routes and DNS for the CLI. Only what we successfully added is removed again.
-final class NetConfig {
-    struct Options {
-        var routes: [String] = []
-        var defaultRoute = false
-        var dns: [String] = []
-        var dnsDomains: [String] = []
-        var noDNS = false
-        var mtu = 1400
+public final class NetConfig {
+    public struct Options {
+        public var routes: [String] = []
+        public var defaultRoute = false
+        public var dns: [String] = []
+        public var dnsDomains: [String] = []
+        public var noDNS = false
+        public var mtu = 1400
+        public init() {}
     }
 
     private let log: (String) -> Void
@@ -18,7 +19,7 @@ final class NetConfig {
     private var dnsKey: String?
     private var cleaned = false
 
-    init(utunName: String, log: @escaping (String) -> Void) { self.utunName = utunName; self.log = log }
+    public init(utunName: String, log: @escaping (String) -> Void) { self.utunName = utunName; self.log = log }
 
     @discardableResult
     private func run(_ path: String, _ args: [String], input: String? = nil) -> (status: Int32, out: String) {
@@ -43,18 +44,18 @@ final class NetConfig {
         else { log("route add \(args.joined(separator: " ")) failed (not removed later): \(r.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
     }
 
-    func configureInterface(local: String, peer: String, mtu: Int) {
+    public func configureInterface(local: String, peer: String, mtu: Int) {
         run("/sbin/ifconfig", [utunName, "inet", local, peer, "netmask", "255.255.255.255", "mtu", String(mtu), "up"])
     }
 
-    func addRoute(cidr: String) { route(["-net", cidr, "-interface", utunName]) }
+    public func addRoute(cidr: String) { route(["-net", cidr, "-interface", utunName]) }
 
-    func addDefaultRoutes() {
+    public func addDefaultRoutes() {
         route(["-net", "0.0.0.0/1", "-interface", utunName])
         route(["-net", "128.0.0.0/1", "-interface", utunName])
     }
 
-    func apply(ip: IPConfig, serverHost: String, options o: Options) {
+    public func apply(ip: IPConfig, serverHost: String, options o: Options) {
         let local = ip.address.description
         let peer = ip.peerAddress.isZero ? local : ip.peerAddress.description
         configureInterface(local: local, peer: peer, mtu: o.mtu)
@@ -71,7 +72,7 @@ final class NetConfig {
     }
 
     /// Keep the path to the VPN server outside the tunnel when everything else is routed into it.
-    func protectServer(_ ips: [String]) {
+    public func protectServer(_ ips: [String]) {
         let g = run("/sbin/route", ["-n", "get", "default"]).out
         func field(_ k: String) -> String? {
             g.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -84,7 +85,7 @@ final class NetConfig {
         }
     }
 
-    static func resolveIPv4(_ host: String) -> [String] {
+    public static func resolveIPv4(_ host: String) -> [String] {
         var hints = addrinfo(); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM
         var res: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return [] }
@@ -104,7 +105,7 @@ final class NetConfig {
         return out
     }
 
-    func setDNS(_ servers: [String], domains: [String]) {
+    public func setDNS(_ servers: [String], domains: [String]) {
         let key = "State:/Network/Service/sstp-cli-\(getpid())/DNS"
         // Empty match domain makes this resolver apply to all names; --dns-domain narrows it (split DNS).
         let match = domains.isEmpty ? "\"\"" : domains.joined(separator: " ")
@@ -121,7 +122,7 @@ final class NetConfig {
         else { log("scutil DNS setup failed: \(r.out)") }
     }
 
-    func cleanup() {
+    public func cleanup() {
         guard !cleaned else { return }
         cleaned = true
         if let key = dnsKey {

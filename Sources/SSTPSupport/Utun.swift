@@ -2,20 +2,20 @@ import Foundation
 import Darwin
 
 /// A macOS utun interface (kernel control socket "com.apple.net.utun_control"). Needs root.
-final class Utun {
-    let fd: Int32
-    let name: String
+public final class Utun {
+    public let fd: Int32
+    public let name: String
     private var source: DispatchSourceRead?
 
-    struct Failure: Error, CustomStringConvertible { let description: String }
+    public struct Failure: Error, CustomStringConvertible { public let description: String }
 
     /// Wraps a utun descriptor received from the root helper.
-    init(fd: Int32, name: String) {
+    public init(fd: Int32, name: String) {
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         self.fd = fd; self.name = name
     }
 
-    init() throws {
+    public init() throws {
         let s = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
         guard s >= 0 else { throw Failure(description: "socket(PF_SYSTEM): \(String(cString: strerror(errno))) (run with sudo)") }
         var info = ctl_info()
@@ -46,7 +46,7 @@ final class Utun {
     }
 
     /// Delivers IPv4 packets read from the interface (AF header stripped); other families are dropped.
-    func startReading(queue: DispatchQueue, _ handler: @escaping (Data) -> Void) {
+    public func startReading(queue: DispatchQueue, _ handler: @escaping (Data) -> Void) {
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         var buf = [UInt8](repeating: 0, count: 65536)
         src.setEventHandler { [fd] in
@@ -60,13 +60,13 @@ final class Utun {
         source = src
     }
 
-    func write(ipv4 packet: Data) {
+    public func write(ipv4 packet: Data) {
         var out = Data([0, 0, 0, UInt8(AF_INET)])
         out.append(packet)
         out.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
     }
 
-    func close() {
+    public func close() {
         source?.cancel(); source = nil
         Darwin.close(fd)
     }

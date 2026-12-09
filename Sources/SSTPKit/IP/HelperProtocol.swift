@@ -9,6 +9,7 @@ public enum HelperCommand: Equatable {
     case hostRoute(String)          // IPv4 host routed via the original default gateway (VPN server protection)
     case defaultRoute               // 0.0.0.0/1 + 128.0.0.0/1 into the tunnel
     case dns(servers: [String], domains: [String])
+    case reset                      // remove routes/DNS/interface so a new UTUN can follow (reconnect)
     case quit
 
     public static func isIPv4(_ s: String) -> Bool {
@@ -31,6 +32,7 @@ public enum HelperCommand: Equatable {
         switch (f.first, f.count) {
         case ("UTUN", 1): return .utun
         case ("QUIT", 1): return .quit
+        case ("RESET", 1): return .reset
         case ("DEFAULT", 1): return .defaultRoute
         case ("ADDR", 4):
             guard isIPv4(f[1]), isIPv4(f[2]), let mtu = Int(f[3]), (576...9000).contains(mtu) else { return nil }
@@ -50,6 +52,7 @@ public enum HelperCommand: Equatable {
         switch self {
         case .utun: return "UTUN"
         case .quit: return "QUIT"
+        case .reset: return "RESET"
         case .defaultRoute: return "DEFAULT"
         case .address(let l, let p, let m): return "ADDR \(l) \(p) \(m)"
         case .route(let c): return "ROUTE \(c)"

@@ -34,7 +34,27 @@ swift build
 
 Details: DNS goes through `scutil` (`State:/Network/Service/sstp-cli-<helper pid>/DNS`; `--dns` overrides server-provided DNS, `--dns-domain` makes it split-DNS, `--no-dns` skips it); TCP MSS is clamped to MTU-40 (`--mtu`, default 1400). `--no-tun` skips all of this. `--no-helper` disables the helper; then tunnel setup works only if the whole process runs as root (`sudo .build/debug/sstp-cli ...`, not `sudo swift run`), which uses the **system** trust store and prints a hint when `SUDO_USER` is set. If the helper is somehow killed with SIGKILL, a `--default-route` server host route may remain (`sudo route -n delete -host <server-ip>`). The helper/utun/route/scutil path is **untested against a live system in this repo's development environment** (the SCM_RIGHTS descriptor passing and the command validation are unit/smoke tested).
 
-## App + Network Extension (requires Xcode)
+## Menu bar app without Network Extension (recommended for unsigned/local builds)
+A small AppKit menu bar app that needs **no Apple Developer account, no entitlements and no Xcode**: it wraps the same engine and the same privileged-helper mechanism as the CLI.
+```
+scripts/make-app.sh            # swift build -c release + assemble dist/SSTP Client.app  (--debug, --sign for ad-hoc codesign, --out DIR)
+open "dist/SSTP Client.app"    # a lock icon appears in the menu bar
+```
+Locally built apps carry no quarantine flag. If you copy the bundle from another Mac/download: `xattr -cr "SSTP Client.app"`, then right-click > Open the first time. Copy it to `/Applications` if you like.
+
+Use: menu bar icon > **Profiles…** (name, server, port, username, password, authentication, split routes or "route all traffic", DNS servers/domains, MTU, auto-reconnect, optional certificate pin) > **Connect: <profile>**. macOS shows its administrator password / Touch ID dialog once per connect for the helper. MFA/OTP/push prompts from the server appear as a native dialog (push: "Approve the push notification" with Continue/Cancel). **Show Log…** is a live log; **Copy Diagnostics** puts a log with host names/user names removed (and no secrets) on the clipboard.
+
+- Profiles: JSON in `~/Library/Application Support/SSTPClient/profiles.json` (mode 0600, no secrets). Passwords: your login keychain (generic password, service `org.sstp-client.profile-password`; because the app is unsigned/ad-hoc signed, macOS may ask to allow keychain access again after you rebuild it).
+- The connection (TLS/PPP/EAP) runs as you, so certificates trusted in your login keychain work.
+- Auto-reconnect (exponential backoff 2s..60s) applies only after an *established* tunnel dropped, with at most 5 failed retries; a first attempt that never connected (wrong password, rejected certificate...) is reported, not retried, to avoid lockouts and repeated MFA pushes. The helper stays up across reconnects and is stopped on Disconnect/Quit.
+
+**Trust and security model (honest version).** Only the privileged part runs as root: `sstp-helper` (a copy of the `sstp-cli` binary in `Contents/Resources`, run as `--helper-connect <socket> <uid>`), which understands only the validated line protocol (create utun, address, CIDR routes, host route, default route, DNS, reset, quit; unit-tested) and removes what it added when the socket closes, the app dies, or on SIGTERM. Elevation: first `sudo -n` (works only if you installed the optional sudoers drop-in below), otherwise `osascript ... with administrator privileges`. The app listens on a private unix socket (0700 directory in `$TMPDIR`, mode 0600); the helper refuses a socket not owned by the app user and the app refuses a peer that is not root (LOCAL_PEERCRED). Before elevation the app checks the helper path (regular file, no symlink, owned by you or root, not group/world-writable) and, via osascript, root copies it to a root-owned private directory in `/var/run`, verifies its SHA-256 against the value computed by the app, and runs that copy. **Limitation:** an unsigned app cannot prove the helper is the one you built. Anything running as *your* user that can modify the app bundle could replace the helper before you approve the next elevation. Mitigation: install the app root-owned (`sudo cp -R "dist/SSTP Client.app" /Applications/ && sudo chown -R root:wheel "/Applications/SSTP Client.app"`), so user-level malware cannot modify it; the app then shows no ownership warning. Anyone who can run commands as you can also already do what the helper allows (add routes/DNS) once you authorise it.
+
+Optional passwordless helper (not installed automatically): review `scripts/sstp-helper.sudoers.example`, edit the user name and path, and install it with the `visudo -cf` commands in that file. Only do this with a root-owned app copy as above, otherwise it hands root to anything that can replace the helper.
+
+Limitations: it does not appear in System Settings > VPN (that needs a signed Network Extension), requires administrator elevation on each connect unless the sudoers drop-in is used, IPv4 only, and **the helper elevation, utun/routes/DNS from the app, the AppKit UI flows (dialogs, editor) and keychain behaviour have not been exercised on a live system by the author** (it builds, unit tests pass, and the app process launches; the CLI uses the same helper protocol and was confirmed working by the user). The first things to try if something fails: Show Log…, then Copy Diagnostics.
+
+## App + Network Extension (requires Xcode and a paid Apple Developer account)
 1. Install Xcode 26 and `brew install xcodegen`.
 2. Edit bundle ids/team in `App/project.yml` (and `Keys.providerBundleID` in `App/Shared/Shared.swift`).
 3. `cd App && xcodegen && open SSTPClient.xcodeproj`, set your signing team.
