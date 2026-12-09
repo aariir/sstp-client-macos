@@ -5,7 +5,7 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
     usage: sstp-cli <host> -u <user> [-p <password>] [--port 443] [--auth eap|mschapv2|any]
                     [--pin <sha256-hex>] [--insecure]
-                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--tls-keylog file] [--hash sha1|sha256] [--hlak standard|swapped|second]
+                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--tls-keylog file] [--hash sha1|sha256] [--hlak standard|swap16|swapped|second]
     Password defaults to $SSTP_PASSWORD or an interactive prompt. Prints negotiated IP settings, then
     stays connected (no routes are installed); Ctrl-C disconnects.
 

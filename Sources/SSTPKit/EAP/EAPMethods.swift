@@ -39,8 +39,10 @@ public final class EAPMSCHAPv2Method: EAPMethod {
             succeeded = true
             let keys = MSCHAPv2.clientSessionKeys(password: pass, ntResponse: nt)
             sessionKeys = keys
-            // draft-kamath-pppext-eap-mschapv2: MSK = MasterReceiveKey | MasterSendKey | 32 zero octets
-            msk = keys.masterReceiveKey + keys.masterSendKey + Data(repeating: 0, count: 32)
+            // Peer-side MSK as in RFC 3079 / draft-kamath-pppext-eap-mschapv2: the server's MasterReceiveKey|MasterSendKey
+            // (hostapd), which is the peer's MasterSendKey|MasterReceiveKey, then 32 zero octets. Same order as plain MS-CHAPv2 HLAK.
+            msk = keys.masterSendKey + keys.masterReceiveKey + Data(repeating: 0, count: 32)
+            context.debug("EAP-MSCHAPv2 key source: eap-mschapv2 (peer MasterSendKey|MasterReceiveKey|zeros)")
             completion(.response(Data([3])))
         case 4:
             let msg = String(decoding: body.dropFirst(4), as: UTF8.self)

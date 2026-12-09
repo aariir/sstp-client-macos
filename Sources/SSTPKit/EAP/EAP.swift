@@ -132,7 +132,7 @@ public final class EAPClient {
         case EAPCode.success:
             finished = true
             let peap = dispatcher.lastMethod as? PEAPMethod
-            context.debug("EAP-Success; last method \(dispatcher.lastMethod.map { "type \($0.type)" } ?? "none"); key source: \(peap?.mskSource ?? "none"); MSK fingerprint \(dispatcher.lastMethod?.msk.map { Self.fingerprint($0) } ?? "-")")
+            context.debug("EAP-Success; last method \(dispatcher.lastMethod.map { "type \($0.type)" } ?? "none"); key source: \(peap?.mskSource ?? (dispatcher.lastMethod?.msk != nil ? "eap-mschapv2" : "none")); MSK fingerprint \(dispatcher.lastMethod?.msk.map { Self.fingerprint($0) } ?? "-")")
             if let msk = dispatcher.lastMethod?.msk {
                 onResult?(.success(hlak: msk, hadKey: true))
             } else {

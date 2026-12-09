@@ -92,3 +92,9 @@ source (`tls-prf` or `peap-csk`) plus a 4-byte SHA256 fingerprint of the key, an
 The client never offers a TLS session id, so server-side session resumption / PEAP fast reconnect cannot occur.
 `--tls-keylog <file>` writes an NSS key-log line (contains the TLS master secret: use only on a test account and delete afterwards) so
 the `client EAP encryption` PRF output can be compared with OpenSSL.
+
+### Bare EAP-MSCHAPv2 (no PEAP) key order
+
+Some servers run EAP-MSCHAPv2 directly over PPP-EAP. The MSK is the peer's MasterSendKey | MasterReceiveKey | 32 zero bytes (matching
+hostapd's server-side MasterReceiveKey | MasterSendKey, and the plain MS-CHAPv2 HLAK); HLAK is its first 32 bytes. Earlier builds had the two
+16-byte halves reversed. If it still fails, try `--hlak swap16` (halves exchanged). `--hlak swapped`/`second` only make sense for PEAP's 64-byte key.
