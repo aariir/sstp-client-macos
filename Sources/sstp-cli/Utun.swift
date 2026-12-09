@@ -9,6 +9,12 @@ final class Utun {
 
     struct Failure: Error, CustomStringConvertible { let description: String }
 
+    /// Wraps a utun descriptor received from the root helper.
+    init(fd: Int32, name: String) {
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        self.fd = fd; self.name = name
+    }
+
     init() throws {
         let s = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)
         guard s >= 0 else { throw Failure(description: "socket(PF_SYSTEM): \(String(cString: strerror(errno))) (run with sudo)") }

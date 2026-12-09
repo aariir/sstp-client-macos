@@ -21,16 +21,18 @@ swift run sstp-cli vpn.example.com -u alice --auth eap     # prompts for passwor
 ```
 CLI flags: `--port`, `--auth eap|mschapv2|any`, `--pin <sha256 of leaf cert, hex>`, `--insecure` (testing only). Without root it negotiates and prints the IP configuration only; see "CLI data path" below.
 
-### CLI data path (utun, routes, DNS) — needs root
+### CLI data path (utun, routes, DNS)
+Run it as **your normal user, without sudo**:
 ```
 swift build
-sudo .build/debug/sstp-cli vpn.example.com -u alice --auth eap --verbose \
+.build/debug/sstp-cli vpn.example.com -u alice --auth eap --verbose \
   --routes 10.0.0.0/8,192.168.10.0/24 --dns 10.0.0.53 --dns-domain corp.example
 # or route everything (a host route to the server via the old gateway is added automatically):
-sudo .build/debug/sstp-cli vpn.example.com -u alice --auth eap --default-route
+.build/debug/sstp-cli vpn.example.com -u alice --auth eap --default-route
 ```
-As root it creates a `utunN` interface with the IPCP address, installs the routes, sets DNS via `scutil` (`State:/Network/Service/sstp-cli-<pid>/DNS`; `--dns` overrides the server-provided DNS, `--dns-domain` makes it split-DNS, `--no-dns` skips it), clamps TCP MSS to MTU-40 (`--mtu`, default 1400) and removes only the routes/DNS entry it added on Ctrl-C/SIGTERM/disconnect. If the process is killed with SIGKILL the utun disappears with it, but a `--default-route` server host route may remain (`sudo route -n delete -host <server-ip>`). Use `sudo` on the built binary, not `sudo swift run`. **Untested on a live system in this repo's CI-less environment**: utun/route/scutil code compiles but has not been run as root.
+**Privilege split.** TLS, SSTP, PPP and authentication run as you, so server-certificate validation uses your login keychain trust (an enterprise CA trusted only there works; no pinning or System-keychain changes needed). Only the network setup runs as root: the CLI starts `sudo <itself> --helper` (you get one sudo prompt, before connecting). The helper creates the `utunN` interface and hands the descriptor back over a unix socket (SCM_RIGHTS); packets are pumped by the unprivileged process. The helper accepts only a tiny validated line protocol (`UTUN`, `ADDR`, `ROUTE <ipv4/cidr 1-32>`, `HOSTROUTE <ipv4>`, `DEFAULT`, `DNS <ipv4s> <domains>`, `QUIT`; see `HelperProtocol.swift`, unit-tested), runs only `ifconfig`/`route`/`scutil` with fixed argument shapes, removes only what it added, and cleans up on `QUIT`, socket close (parent exit/kill) or SIGTERM/SIGHUP. It never runs anything the parent sends as a free-form command.
 
+Details: DNS goes through `scutil` (`State:/Network/Service/sstp-cli-<helper pid>/DNS`; `--dns` overrides server-provided DNS, `--dns-domain` makes it split-DNS, `--no-dns` skips it); TCP MSS is clamped to MTU-40 (`--mtu`, default 1400). `--no-tun` skips all of this. `--no-helper` disables the helper; then tunnel setup works only if the whole process runs as root (`sudo .build/debug/sstp-cli ...`, not `sudo swift run`), which uses the **system** trust store and prints a hint when `SUDO_USER` is set. If the helper is somehow killed with SIGKILL, a `--default-route` server host route may remain (`sudo route -n delete -host <server-ip>`). The helper/utun/route/scutil path is **untested against a live system in this repo's development environment** (the SCM_RIGHTS descriptor passing and the command validation are unit/smoke tested).
 
 ## App + Network Extension (requires Xcode)
 1. Install Xcode 26 and `brew install xcodegen`.

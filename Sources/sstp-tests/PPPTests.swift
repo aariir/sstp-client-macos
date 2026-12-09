@@ -108,5 +108,16 @@ enum PPPTests {
             eq(Int(out[36]) << 8 | Int(out[37]), Int(want))
             eq(TCPClamp.clampMSS(syn(mss: 1200), maxMSS: 1360), syn(mss: 1200))
         }
+
+        test("HelperCommand.validatesAndRoundTrips") {
+            let good: [HelperCommand] = [.utun, .quit, .defaultRoute, .address(local: "10.1.2.3", peer: "10.1.2.1", mtu: 1400),
+                .route(cidr: "10.0.0.0/8"), .hostRoute("203.0.113.5"),
+                .dns(servers: ["10.0.0.1", "10.0.0.2"], domains: ["corp.example"]), .dns(servers: ["10.0.0.1"], domains: [])]
+            for c in good { eq(HelperCommand.parse(c.line), c) }
+            for bad in ["", "ROUTE 10.0.0.0/0", "ROUTE 10.0.0.0/33", "ROUTE 10.0.0.0", "ROUTE 10.0.0.0/8;rm", "ROUTE 1.2.3/8",
+                        "HOSTROUTE 1.2.3.4 -interface en0", "ADDR 10.0.0.1 10.0.0.2 20", "DNS 8.8.8.8 a;b", "DNS foo -", "UTUN extra", "rm -rf /"] {
+                ok(HelperCommand.parse(bad) == nil, "should reject: \(bad)")
+            }
+        }
     }
 }

@@ -43,17 +43,25 @@ final class NetConfig {
         else { log("route add \(args.joined(separator: " ")) failed (not removed later): \(r.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
     }
 
+    func configureInterface(local: String, peer: String, mtu: Int) {
+        run("/sbin/ifconfig", [utunName, "inet", local, peer, "netmask", "255.255.255.255", "mtu", String(mtu), "up"])
+    }
+
+    func addRoute(cidr: String) { route(["-net", cidr, "-interface", utunName]) }
+
+    func addDefaultRoutes() {
+        route(["-net", "0.0.0.0/1", "-interface", utunName])
+        route(["-net", "128.0.0.0/1", "-interface", utunName])
+    }
+
     func apply(ip: IPConfig, serverHost: String, options o: Options) {
         let local = ip.address.description
         let peer = ip.peerAddress.isZero ? local : ip.peerAddress.description
-        run("/sbin/ifconfig", [utunName, "inet", local, peer, "netmask", "255.255.255.255", "mtu", String(o.mtu), "up"])
+        configureInterface(local: local, peer: peer, mtu: o.mtu)
 
-        if o.defaultRoute { protectServer(serverHost) }
-        for cidr in o.routes { route(["-net", cidr, "-interface", utunName]) }
-        if o.defaultRoute {
-            route(["-net", "0.0.0.0/1", "-interface", utunName])
-            route(["-net", "128.0.0.0/1", "-interface", utunName])
-        }
+        if o.defaultRoute { protectServer(Self.resolveIPv4(serverHost)) }
+        for cidr in o.routes { addRoute(cidr: cidr) }
+        if o.defaultRoute { addDefaultRoutes() }
         if o.routes.isEmpty && !o.defaultRoute {
             log("no --routes / --default-route given: only the tunnel address \(local) is reachable")
         }
@@ -63,7 +71,7 @@ final class NetConfig {
     }
 
     /// Keep the path to the VPN server outside the tunnel when everything else is routed into it.
-    private func protectServer(_ host: String) {
+    func protectServer(_ ips: [String]) {
         let g = run("/sbin/route", ["-n", "get", "default"]).out
         func field(_ k: String) -> String? {
             g.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -71,12 +79,12 @@ final class NetConfig {
         }
         let gw = field("gateway"), iface = field("interface")
         guard gw != nil || iface != nil else { return log("cannot determine the original default route; server host route NOT added") }
-        for ip in resolveIPv4(host) {
+        for ip in ips {
             route(["-host", ip] + (gw != nil ? [gw!] : ["-interface", iface!]))
         }
     }
 
-    private func resolveIPv4(_ host: String) -> [String] {
+    static func resolveIPv4(_ host: String) -> [String] {
         var hints = addrinfo(); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM
         var res: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return [] }
@@ -96,7 +104,7 @@ final class NetConfig {
         return out
     }
 
-    private func setDNS(_ servers: [String], domains: [String]) {
+    func setDNS(_ servers: [String], domains: [String]) {
         let key = "State:/Network/Service/sstp-cli-\(getpid())/DNS"
         // Empty match domain makes this resolver apply to all names; --dns-domain narrows it (split DNS).
         let match = domains.isEmpty ? "\"\"" : domains.joined(separator: " ")
