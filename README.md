@@ -19,14 +19,29 @@ swift build
 swift run sstp-tests        # protocol unit tests
 swift run sstp-cli vpn.example.com -u alice --auth eap     # prompts for password, OTP via stdin
 ```
-CLI flags: `--port`, `--auth eap|mschapv2|any`, `--pin <sha256 of leaf cert, hex>`, `--insecure` (testing only). It negotiates and prints the IP configuration but installs no routes/interface.
+CLI flags: `--port`, `--auth eap|mschapv2|any`, `--pin <sha256 of leaf cert, hex>`, `--insecure` (testing only). Without root it negotiates and prints the IP configuration only; see "CLI data path" below.
+
+### CLI data path (utun, routes, DNS) — needs root
+```
+swift build
+sudo .build/debug/sstp-cli vpn.example.com -u alice --auth eap --verbose \
+  --routes 10.0.0.0/8,192.168.10.0/24 --dns 10.0.0.53 --dns-domain corp.example
+# or route everything (a host route to the server via the old gateway is added automatically):
+sudo .build/debug/sstp-cli vpn.example.com -u alice --auth eap --default-route
+```
+As root it creates a `utunN` interface with the IPCP address, installs the routes, sets DNS via `scutil` (`State:/Network/Service/sstp-cli-<pid>/DNS`; `--dns` overrides the server-provided DNS, `--dns-domain` makes it split-DNS, `--no-dns` skips it), clamps TCP MSS to MTU-40 (`--mtu`, default 1400) and removes only the routes/DNS entry it added on Ctrl-C/SIGTERM/disconnect. If the process is killed with SIGKILL the utun disappears with it, but a `--default-route` server host route may remain (`sudo route -n delete -host <server-ip>`). Use `sudo` on the built binary, not `sudo swift run`. **Untested on a live system in this repo's CI-less environment**: utun/route/scutil code compiles but has not been run as root.
+
 
 ## App + Network Extension (requires Xcode)
 1. Install Xcode 26 and `brew install xcodegen`.
 2. Edit bundle ids/team in `App/project.yml` (and `Keys.providerBundleID` in `App/Shared/Shared.swift`).
 3. `cd App && xcodegen && open SSTPClient.xcodeproj`, set your signing team.
 4. The **Network Extension (packet-tunnel-provider) entitlement needs an Apple Developer Program account**; enable the capability on both App IDs (app and extension) and add a shared Keychain access group.
-5. Build and run; approve the VPN configuration prompt in System Settings.
+5. Build and run; click **Connect** in the menu bar window. The app installs a VPN profile (visible in System Settings > VPN) and approval is requested on first use.
+6. Settings (server, user, auth, split routes or full tunnel, DNS servers/domains, skip-cert-validation) are in the menu bar window; the password is stored in the Keychain access group `$(AppIdentifierPrefix)org.example.sstpclient` (change it together with the entitlements in `project.yml`) and the profile holds a persistent reference to it.
+7. EAP/MFA prompts (EAP-GTC/OTP style) from the extension appear in the menu bar window while connecting (the app polls the extension with `sendProviderMessage`; unanswered prompts time out after 120 s). **Keep the app running while connecting.** The *Log* button shows the extension's recent diagnostic lines.
+
+Status: the extension and shared code typecheck with `swiftc` against the macOS SDK, but this environment has no Xcode, so the Xcode project, signing, the SwiftUI app (macro plugin unavailable here) and the whole app/extension flow are **unbuilt and untested**. Bare EAP-MSCHAPv2 and PEAP are the same code as the CLI.
 
 Distribution outside the App Store: Developer ID signing + notarisation; the entitlement value is `packet-tunnel-provider` (the non-`-systemextension` variant is for App Store/iOS-style app extensions).
 

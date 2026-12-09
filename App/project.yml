@@ -23,6 +23,7 @@ targets:
       properties:
         LSUIElement: true
         CFBundleDisplayName: SSTP Client
+        KeychainGroup: $(AppIdentifierPrefix)org.example.sstpclient
     dependencies:
       - target: PacketTunnel
         embed: true
@@ -40,6 +41,7 @@ targets:
     info:
       path: PacketTunnel/Info.plist
       properties:
+        KeychainGroup: $(AppIdentifierPrefix)org.example.sstpclient
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
