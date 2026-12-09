@@ -91,6 +91,45 @@ enum EAPTests {
             eq(out[3], PPPControlPacket(code: 2, id: 12, data: Data([33]) + tlv).encode())
         }
 
+        test("PEAP.cryptobindingResponseAndCSK") {
+            let c = ctx()
+            let peap = PEAPMethod(context: c)
+            let tk = Data((0..<64).map { UInt8($0 &* 3) })
+            peap.tlsKeyMaterial = tk
+            var out: [Data?] = []
+            peap.handleInner(PPPControlPacket(code: 1, id: 10, data: Data([26]) + mschapChallengeBody()).encode(), outerID: 10) { out.append($0) }
+            var s = Data([3, 8]); s.appendBE16(UInt16(4 + successMsg.utf8.count)); s.append(Data(successMsg.utf8))
+            peap.handleInner(PPPControlPacket(code: 1, id: 11, data: Data([26]) + s).encode(), outerID: 11) { out.append($0) }
+
+            // Server side: same derivation, ISK = client Send | Recv.
+            let keys = MSCHAPv2.clientSessionKeys(password: "clientPass", ntResponse: ntResp)
+            let (ipmk, cmk) = PEAPCryptobinding.deriveIPMKAndCMK(tunnelKey: tk, isk: keys.masterSendKey + keys.masterReceiveKey)
+            let nonce = Data((0..<32).map { UInt8(0xf0 &- $0) })
+            let zero = Data(repeating: 0, count: 20)
+            let reqMAC = PEAPCryptobinding.compoundMAC(cmk: cmk, tlvWithZeroMAC: PEAPCryptobinding.tlv(subType: 0, nonce: nonce, mac: zero), outerTLVData: Data())
+            let request = Data([0x80, 0x03, 0x00, 0x02, 0x00, 0x01]) + PEAPCryptobinding.tlv(subType: 0, nonce: nonce, mac: reqMAC)
+            var debug: [String] = []
+            c.debug = { debug.append($0) }
+            peap.handleInner(PPPControlPacket(code: 1, id: 12, data: Data([33]) + request).encode(), outerID: 12) { out.append($0) }
+            ok(debug.contains { $0.contains("VALID") })
+            let reply = PPPControlPacket.parse(out[2]!)!.data
+            eq(Array(reply.prefix(7)), [33, 0x80, 0x03, 0x00, 0x02, 0x00, 0x01])
+            let resp = PEAPCryptobinding.parseRequest(in: Data(reply.dropFirst(7)).replacingSubtype())!
+            eq(resp.nonce.last, nonce.last! | 1)
+            var respNonce = nonce; respNonce[31] |= 1
+            let wantMAC = PEAPCryptobinding.compoundMAC(cmk: cmk, tlvWithZeroMAC: PEAPCryptobinding.tlv(subType: 1, nonce: respNonce, mac: zero), outerTLVData: Data())
+            eq(resp.mac, wantMAC)
+            eq(peap.msk, PEAPCryptobinding.compoundSessionKey(ipmk: ipmk).prefix(64))
+            eq(PEAPCryptobinding.compoundSessionKey(ipmk: ipmk).count, 128)
+        }
+
+        test("PEAP.cryptobindingPRFLayout") {
+            let k = Data(repeating: 5, count: 40), seed = Data("s".utf8)
+            let t1 = CryptoBinding.hmac(sha256: false, key: k, data: seed + Data([1, 0, 0]))
+            let t2 = CryptoBinding.hmac(sha256: false, key: k, data: t1 + seed + Data([2, 0, 0]))
+            eq(PEAPCryptobinding.prfPlus(key: k, seed: seed, length: 40), t1 + t2)
+        }
+
         test("PEAP.outerHandshakeWithFragmentationAgainstOpenSSL") {
             guard let openssl = ["/opt/homebrew/bin/openssl", "/usr/bin/openssl"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { print("  (skipped)"); return }
             let dir = NSTemporaryDirectory() + "sstp-peap-\(getpid())/"
@@ -170,4 +209,9 @@ enum EAPTests {
             ok(fragments >= 0)
         }
     }
+}
+
+extension Data {
+    /// Test helper: parseRequest only accepts subtype 0, so flip the response's subtype byte.
+    func replacingSubtype() -> Data { var d = self; d[d.startIndex + 7] = 0; return d }
 }

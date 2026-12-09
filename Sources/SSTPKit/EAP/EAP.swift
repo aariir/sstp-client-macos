@@ -24,6 +24,12 @@ public final class EAPContext {
     public var notificationHandler: (String) -> Void
     public var trustPolicy: ServerTrustPolicy
     public var random: (Int) -> Data
+    /// Secret-free diagnostics sink.
+    public var debug: (String) -> Void = { _ in }
+    /// Answer a PEAP cryptobinding TLV request (MS-PEAP) when the server sends one.
+    public var peapCryptobinding = true
+    /// Diagnostics: use InnerMPPERecvKey | InnerMPPESendKey as the PEAP ISK instead of Send | Recv.
+    public var peapISKSwapped = false
 
     public init(credentials: EAPCredentials, outerIdentity: String? = nil,
                 trustPolicy: ServerTrustPolicy = .system(hostname: nil),
