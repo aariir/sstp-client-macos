@@ -1,6 +1,6 @@
-# Network Extension app, MDM and menu bar app details
+# Menu bar app details
 
-## Menu bar app without Network Extension (recommended for unsigned/local builds)
+## Menu bar app (no Network Extension)
 A small AppKit menu bar app that needs **no Apple Developer account, no entitlements and no Xcode**: it wraps the same engine and the same privileged-helper mechanism as the CLI.
 ```
 scripts/make-app.sh            # swift build -c release + assemble dist/SSTP Client.app  (--debug, --sign for ad-hoc codesign, --out DIR)
@@ -20,51 +20,8 @@ Optional passwordless helper (not installed automatically): review `scripts/sstp
 
 Limitations: it does not appear in System Settings > VPN (that needs a signed Network Extension), requires administrator elevation on each connect unless the sudoers drop-in is used, IPv4 only, and **the helper elevation, utun/routes/DNS from the app, the AppKit UI flows (dialogs, editor) and keychain behaviour have not been exercised on a live system by the author** (it builds, unit tests pass, and the app process launches; the CLI uses the same helper protocol and was confirmed working by the user). The first things to try if something fails: Show Log…, then Copy Diagnostics.
 
-## App + Network Extension (requires Xcode and a paid Apple Developer account)
-1. Install Xcode 26 and `brew install xcodegen`.
-2. Edit bundle ids/team in `App/project.yml` (and `Keys.providerBundleID` in `App/Shared/Shared.swift`).
-3. `cd App && xcodegen && open SSTPClient.xcodeproj`, set your signing team.
-4. The **Network Extension (packet-tunnel-provider) entitlement needs an Apple Developer Program account**; enable the capability on both App IDs (app and extension) and add a shared Keychain access group.
-5. Build and run; click **Connect** in the menu bar window. The app installs a VPN profile (visible in System Settings > VPN) and approval is requested on first use.
-6. Settings (server, user, auth, split routes or full tunnel, DNS servers/domains, skip-cert-validation) are in the menu bar window; the password is stored in the Keychain access group `$(AppIdentifierPrefix)org.example.sstpclient` (change it together with the entitlements in `project.yml`) and the profile holds a persistent reference to it.
-7. EAP/MFA prompts (EAP-GTC/OTP style) from the extension appear in the menu bar window while connecting (the app polls the extension with `sendProviderMessage`; unanswered prompts time out after 120 s). **Keep the app running while connecting.** The *Log* button shows the extension's recent diagnostic lines.
+The earlier SwiftUI + Network Extension (`App/`, XcodeGen) prototype was never built or tested and has been **removed from the tree**; it remains in git history (commits before 0.2.0). Shipping it would need a paid Apple Developer NE entitlement.
 
-Status: the extension and shared code typecheck with `swiftc` against the macOS SDK, but this environment has no Xcode, so the Xcode project, signing, the SwiftUI app (macro plugin unavailable here) and the whole app/extension flow are **unbuilt and untested**. Bare EAP-MSCHAPv2 and PEAP are the same code as the CLI.
-
-Distribution outside the App Store: Developer ID signing + notarisation; the entitlement value is `packet-tunnel-provider` (the non-`-systemextension` variant is for App Store/iOS-style app extensions).
-
-## App + Network Extension (requires Xcode and a paid Apple Developer account)
-1. Install Xcode 26 and `brew install xcodegen`.
-2. Edit bundle ids/team in `App/project.yml` (and `Keys.providerBundleID` in `App/Shared/Shared.swift`).
-3. `cd App && xcodegen && open SSTPClient.xcodeproj`, set your signing team.
-4. The **Network Extension (packet-tunnel-provider) entitlement needs an Apple Developer Program account**; enable the capability on both App IDs (app and extension) and add a shared Keychain access group.
-5. Build and run; click **Connect** in the menu bar window. The app installs a VPN profile (visible in System Settings > VPN) and approval is requested on first use.
-6. Settings (server, user, auth, split routes or full tunnel, DNS servers/domains, skip-cert-validation) are in the menu bar window; the password is stored in the Keychain access group `$(AppIdentifierPrefix)org.example.sstpclient` (change it together with the entitlements in `project.yml`) and the profile holds a persistent reference to it.
-7. EAP/MFA prompts (EAP-GTC/OTP style) from the extension appear in the menu bar window while connecting (the app polls the extension with `sendProviderMessage`; unanswered prompts time out after 120 s). **Keep the app running while connecting.** The *Log* button shows the extension's recent diagnostic lines.
-
-Status: the extension and shared code typecheck with `swiftc` against the macOS SDK, but this environment has no Xcode, so the Xcode project, signing, the SwiftUI app (macro plugin unavailable here) and the whole app/extension flow are **unbuilt and untested**. Bare EAP-MSCHAPv2 and PEAP are the same code as the CLI.
-
-Distribution outside the App Store: Developer ID signing + notarisation; the entitlement value is `packet-tunnel-provider` (the non-`-systemextension` variant is for App Store/iOS-style app extensions).
-
-## MDM deployment notes
-- Ship the signed app via your MDM (pkg or managed app). Pre-approve the VPN configuration with a Custom VPN payload (`com.apple.vpn.managed`, `VPNType = VPN`, `VPNSubType` = extension bundle id, `ProviderBundleIdentifier`, `ProviderType = packet-tunnel`, `VPN.RemoteAddress`, `VendorConfig` mirroring `providerConfiguration`: `username`, `insecure`) to avoid the user prompt. The current app reads settings from its own saved configuration; adapting to MDM-provided `VendorConfig` is a small change in `PacketTunnelProvider.startTunnel`.
-- Distribute the CA certificate via a certificate payload so system trust validates the server; leaf pinning via `--pin` exists in the library (`ServerTrustPolicy.pinned`).
-
-## Verified / unverified
-Verified locally (`swift run sstp-tests`, 20 tests):
-- RFC 2759 MS-CHAPv2 vectors, RFC 3079 key derivation, TLS 1.2 PRF vector.
-- TLS client interoperates with `openssl s_server` for four RSA/AES-CBC cipher suites; key export matches OpenSSL's keylog; PEAP outer handshake with EAP fragmentation.
-- SSTP codec, state machine, crypto binding layout, PPP LCP/IPCP/CHAP negotiation against a simulated peer.
-
-**Not verified:**
-- Anything against a real Windows RRAS/NPS server (HTTP upgrade, certificate-hash binding, HLAK derivation for EAP, PPP quirks).
-- The EAP method your MFA server uses. Implemented: PEAP (type 25) with inner MSCHAPv2 and EAP-GTC (OTP prompt hook via `ChallengeHandler`). Not implemented: EAP-TLS, EAP-TTLS, vendor/RADIUS-challenge flows. Methods are pluggable via `EAPMethodFactory`.
-- The app and extension: **no Xcode was available when this was written; they have only been partially type-checked** and have never been built or run.
-
-Known limitations:
-- The built-in TLS client (used only inside PEAP) supports TLS 1.2 RSA key exchange with AES-CBC. A server that only offers ECDHE/GCM will fail the PEAP handshake. It also does not verify the server signature/cert for the PEAP inner TLS beyond the configured trust policy.
-- PEAP cryptobinding TLV is not implemented; NPS configured to *require* it will reject.
-- No IPv6CP/IPv6 routing; CCP is rejected. Only IPv4 full-tunnel; no split tunnel config UI.
-- The extension cannot prompt for an OTP: GTC challenges currently get an empty answer there. Next step is an app↔extension channel (`sendProviderMessage`) to prompt in the menu bar UI.
-- Reconnect is simple exponential backoff (5 tries).
-
+## Distribution
+- Local build: `scripts/make-app.sh` (unsigned/ad-hoc; no quarantine flag since you built it).
+- Public distribution: `scripts/make-app.sh --sign "Developer ID Application: Your Name (TEAMID)"` (hardened runtime, no entitlements needed), then `ditto -c -k --keepParent "dist/SSTP Client.app" app.zip`, `xcrun notarytool submit app.zip --wait --keychain-profile <profile>`, `xcrun stapler staple "dist/SSTP Client.app"`. Without notarization Gatekeeper blocks downloaded copies (right-click > Open, or `xattr -cr`). Not yet done for any release.

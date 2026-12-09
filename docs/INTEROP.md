@@ -1,5 +1,7 @@
 # Interop notes and debugging
 
+> Diagnostic flags (`--hash`, `--hlak`, `--peap-cb`, `--peap-isk`, `--tls-keylog`, `--insecure`) require `--unsafe-diagnostics`. With it, logs may include key-derived material; never use on production accounts and do not share the logs.
+
 ## Debugging crypto-binding rejections
 `sstp-cli ... --verbose` dumps the server's Crypto Binding Request (offered hash bitmask, nonce), the CALL_CONNECTED we send (no keys; MAC and cert hashes only) and any ABORT/NAK. If the server aborts with `attribute 3 status 0x4`, try in turn: `--hash sha1`, `--hash sha256`, `--hlak swapped`, `--hlak second` (alternative EAP MSK halves; default is MS-SSTP's first 32 bytes of the MSK).
 

@@ -1,3 +1,5 @@
+> Historical plan. The Network Extension/SwiftUI items (4-ish "App + Network Extension") were dropped; see README and CHANGELOG.
+
 # MVP plan
 
 Goal: an open-source (MIT) SSTP VPN client for macOS 26+ that needs **no pppd**,

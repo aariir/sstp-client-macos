@@ -13,7 +13,6 @@ The whole stack (TLS transport, SSTP, PPP, EAP, MS-CHAPv2) is userspace Swift: *
 | `sstp-cli` | CLI harness and data path; doubles as the privileged helper (`--helper`, `--helper-connect`) |
 | `sstp-menu` | AppKit `NSStatusItem` menu bar app, no entitlements; `scripts/make-app.sh` builds `dist/SSTP Client.app` |
 | `sstp-tests` | Unit tests (custom runner; XCTest not needed) |
-| `App/` | Optional SwiftUI app + `NEPacketTunnelProvider` (XcodeGen). Needs Xcode and a paid Apple Developer NE entitlement; **unbuilt** |
 
 ## Technologies and protocols
 - Swift 6 / SwiftPM; Network.framework (TCP + system TLS for the SSTP channel, `SecTrust` validation, optional leaf SHA-256 pin).
@@ -26,7 +25,7 @@ The whole stack (TLS transport, SSTP, PPP, EAP, MS-CHAPv2) is userspace Swift: *
 ## Interop findings (real server)
 - The tested server uses **bare EAP-MSCHAPv2 over PPP-EAP**, no PEAP. MSK = MasterSendKey | MasterReceiveKey | 32 zero bytes; HLAK = first 32 bytes of MSK. A wrong or empty MSK gives `CALL_ABORT attr 3 status 0x4`.
 - With PEAP, a server Cryptobinding TLV changes the MSK to the Compound Session Key (MS-PEAP); implemented from spec only.
-- Flags `--hash`, `--hlak`, `--peap-cb`, `--peap-isk`, `--tls-keylog` exist for interop experiments. Details: [docs/INTEROP.md](docs/INTEROP.md).
+- Diagnostic flags (`--hash`, `--hlak`, `--peap-cb`, `--peap-isk`, `--tls-keylog`, `--insecure`) exist for interop experiments and require `--unsafe-diagnostics`; the menu app never uses them. Details: [docs/INTEROP.md](docs/INTEROP.md).
 
 ## Security model
 - Connection (TLS/PPP/EAP) runs as the **normal user**, so CAs trusted in the login keychain work; no trust-store changes or pinning needed.
@@ -36,23 +35,26 @@ The whole stack (TLS transport, SSTP, PPP, EAP, MS-CHAPv2) is userspace Swift: *
 ## Build, test, run
 ```
 swift build
-swift run sstp-tests                                   # 28 tests
+swift run sstp-tests                                   # unit + parser robustness tests
 swift run sstp-cli vpn.example.com -u alice --auth eap --default-route --verbose   # no sudo; helper asks once
-scripts/make-app.sh [--sign] && open "dist/SSTP Client.app"
+scripts/make-app.sh [--sign [IDENTITY]] && open "dist/SSTP Client.app"
 ```
 | Flag | Meaning |
 |---|---|
-| `-u`, `-p`, `--port`, `--auth eap\|mschapv2\|any` | credentials ($SSTP_PASSWORD or prompt), port, method |
+| `-u USER`, `--password-stdin` (or `$SSTP_PASSWORD`, or prompt), `--port`, `--auth eap\|mschapv2\|any` | credentials (no `-p`: it leaks via `ps`), port, method |
 | `--routes CIDR,...`, `--default-route` | split tunnel / full tunnel (host route to server kept) |
-| `--dns IP,...`, `--dns-domain d,...`, `--no-dns`, `--mtu N` | DNS and MTU |
-| `--pin SHA256`, `--insecure` | leaf pin; skip validation (testing only) |
+| `--dns IP,...`, `--dns-domain d,...`, `--no-dns`, `--mtu N` | DNS and MTU (576-9000) |
+| `--pin SHA256` | additionally require this leaf SHA-256 |
 | `--no-tun`, `--no-helper` | negotiate only; run everything as root (system trust store) |
-| `--verbose`, `--tls-keylog F`, `--hash`, `--hlak`, `--peap-cb`, `--peap-isk` | diagnostics / interop |
+| `--cleanup` | remove routes/DNS left behind by a crashed helper (asks for sudo) |
+| `--verbose`, `--version` | secret-free logging; version |
+| `--unsafe-diagnostics` + `--insecure`, `--tls-keylog F`, `--hash`, `--hlak`, `--peap-cb`, `--peap-isk` | interop experiments only, loud warning, may expose key material |
 
-## Status
-- Verified: unit tests (RFC 2759/3079 vectors, TLS PRF, openssl interop, SSTP/PPP simulated peer); CLI incl. helper confirmed end to end on one real server (EAP-MSCHAPv2 + MFA push, routes, DNS).
-- Unverified: menu bar app elevation/tunnel/dialogs/keychain; Network Extension app (never built); other EAP methods/servers; PEAP cryptobinding.
-- Limitations: IPv4 only; not in System Settings > VPN (menu bar app); elevation per connect; TLS 1.2 RSA/CBC only inside PEAP. MDM and NE steps: [docs/APPS.md](docs/APPS.md).
+## Status and known limitations
+Version 0.2.0: **pre-release, not yet audited**. See [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
+- Verified: unit tests (RFC 2759/3079 vectors, TLS PRF, openssl interop, simulated SSTP/PPP peer, parser fuzzing); CLI incl. helper end to end on one real server (EAP-MSCHAPv2 + MFA push, routes, DNS).
+- Unverified: menu bar app elevation/tunnel/dialogs/keychain on a live system; other servers and EAP methods; PEAP and PEAP cryptobinding against real servers.
+- Limitations: IPv4 only; no EAP-TLS/IPv6CP; PEAP uses an in-house TLS 1.2 client (RSA key exchange + AES-CBC only, fails with a clear error otherwise); not in System Settings > VPN; admin elevation per connect; the helper cannot prove its integrity if the app bundle is user-writable; builds are not notarized. The earlier Network Extension/SwiftUI prototype was removed from the tree (git history keeps it). Details: [docs/APPS.md](docs/APPS.md).
 
 ## License
 MIT, see `LICENSE`.
