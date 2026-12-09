@@ -5,7 +5,7 @@ func usage() -> Never {
     FileHandle.standardError.write(Data("""
     usage: sstp-cli <host> -u <user> [-p <password>] [--port 443] [--auth eap|mschapv2|any]
                     [--pin <sha256-hex>] [--insecure]
-                    [--verbose] [--hash sha1|sha256] [--hlak standard|swapped|second]
+                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--hash sha1|sha256] [--hlak standard|swapped|second]
     Password defaults to $SSTP_PASSWORD or an interactive prompt. Prints negotiated IP settings, then
     stays connected (no routes are installed); Ctrl-C disconnects.
 
@@ -18,6 +18,7 @@ guard !args.isEmpty, !args[0].hasPrefix("-") else { usage() }
 let host = args.removeFirst()
 var user = "", password = ProcessInfo.processInfo.environment["SSTP_PASSWORD"]
 var port: UInt16 = 443, auth = "any", pin: String?, insecure = false, verbose = false
+var peapCB = true, peapSwap = false
 var hashOv: UInt8?, hlakVar = HLAKVariant.standard
 while !args.isEmpty {
     let a = args.removeFirst()
@@ -30,6 +31,8 @@ while !args.isEmpty {
     case "--pin": pin = val()
     case "--insecure": insecure = true
     case "--verbose": verbose = true
+    case "--peap-cb": peapCB = val() != "off"
+    case "--peap-isk": peapSwap = val() == "recvsend"
     case "--hash": hashOv = val() == "sha1" ? 1 : 2
     case "--hlak": hlakVar = HLAKVariant(rawValue: val()) ?? HLAKVariant.standard
     default: usage()
@@ -49,11 +52,14 @@ if insecure { policy = .insecure }
 else if let pin { policy = .pinned(sha256: Set([Data(hex: pin) ?? Data()])) }
 
 let methods: [PPPAuthMethod] = auth == "eap" ? [.eap] : auth == "mschapv2" ? [.mschapv2] : [.eap, .mschapv2]
-let ppp = PPPConfig(userName: user, password: password!, authMethods: methods, trustPolicy: policy,
+var ppp = PPPConfig(userName: user, password: password!, authMethods: methods, trustPolicy: policy,
                     challengeHandler: { p, done in DispatchQueue.global().async { done(prompt(p)) } },
                     notificationHandler: { print("server: \($0)") })
 var cfg = SSTPConfiguration(host: host, port: port, ppp: ppp, trustPolicy: policy)
 cfg.hashOverride = hashOv; cfg.hlakVariant = hlakVar
+ppp.eapContext.peapCryptobinding = peapCB
+ppp.eapContext.peapISKSwapped = peapSwap
+if verbose { ppp.eapContext.debug = { print("[eap] \($0)") } }
 let conn = SSTPConnection(configuration: cfg)
 conn.log = { msg in if verbose || !msg.hasPrefix("  ") && !msg.hasPrefix("CALL_") && !msg.hasPrefix("sending") && !msg.hasPrefix("received") { print("[log] \(msg)") } }
 conn.onState = { s in

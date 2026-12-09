@@ -62,3 +62,24 @@ Known limitations:
 
 ## License
 MIT, see `LICENSE`.
+
+## Interop notes (SSTP crypto binding with EAP/PEAP)
+
+Verified against MS-SSTP and MS-PEAP (spec text, not a live server):
+
+- Call Connected is 112 bytes; the Compound MAC is HMAC over the whole packet with the MAC and padding zeroed.
+  CMK = first 32 (SHA256) / 20 (SHA1) bytes of PRF+(HLAK, "SSTP inner method derived CMK") with a 16-bit LE length in the PRF+ input.
+- HLAK for non-EAP-TLS EAP is the first 32 bytes of the EAP MSK (zero-padded if shorter).
+- With PEAP, if the server sends a Cryptobinding TLV (type 12) the MSK is **not** the plain TLS PRF output. It is the Compound Session Key
+  derived from the tunnel key plus the inner MSCHAPv2 keys (MS-PEAP 3.1.5.7). Before this change the client ignored that TLV and used the
+  TLS-PRF key, which would make the server compute a different HLAK and reject with attribute 3 / status 4. The client now answers the TLV and
+  uses CSK[0:64] as the MSK.
+
+Experiment order (`swift run sstp-cli <server> -u <user> --auth eap --verbose`; watch for `[eap] PEAP cryptobinding request: server MAC VALID/MISMATCH`):
+
+1. Default run. If the log says MAC VALID, the PEAP key derivation matches the server.
+2. If MISMATCH: `--peap-isk recvsend`.
+3. If no cryptobinding request is logged: the TLS-PRF key is used; try `--hlak swapped` / `--hlak second`.
+4. `--peap-cb off` restores the old behaviour; `--hash sha256|sha1` forces the hash.
+
+Unverified: sstp-client's handling of EAP keys was not read; PEAP cryptobinding was implemented from the MS-PEAP text with self-consistency tests only.
