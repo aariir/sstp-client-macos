@@ -1,0 +1,61 @@
+# sstp-client-macos
+
+An open-source (MIT) SSTP VPN client for macOS 26+ aimed at Windows RRAS/NPS servers, including EAP/MFA.
+It implements PPP, MS-CHAPv2, EAP/PEAP and SSTP crypto binding **entirely in Swift userspace**: no `pppd`,
+no GPL code (the GPL `sstp-client` was used only as a behavioural reference; none of its code is copied).
+
+> **Status: MVP, not yet tested against a real Windows SSTP server.** See "Verified / unverified".
+
+## Layout
+- `Sources/SSTPKit` – protocol core: `SSTP/` (HTTP upgrade, codec, state machine, crypto binding), `PPP/` (LCP, CHAP, IPCP, session), `EAP/` (dispatcher, EAP-MSCHAPv2, EAP-GTC/OTP, PEAPv0), `TLS/` (minimal TLS 1.2 client for PEAP, trust policy), `Crypto/` (MD4, MS-CHAPv2, MPPE keys).
+- `Sources/sstp-cli` – command-line harness to test against a real server.
+- `Sources/sstp-tests` – unit tests (custom runner; XCTest is not required).
+- `App/` – SwiftUI menu bar app + `NEPacketTunnelProvider` extension, described by an XcodeGen `project.yml`.
+- `docs/PLAN.md` – the MVP plan.
+
+## Build and test
+```
+swift build
+swift run sstp-tests        # protocol unit tests
+swift run sstp-cli vpn.example.com -u alice --auth eap     # prompts for password, OTP via stdin
+```
+CLI flags: `--port`, `--auth eap|mschapv2|any`, `--pin <sha256 of leaf cert, hex>`, `--insecure` (testing only). It negotiates and prints the IP configuration but installs no routes/interface.
+
+## App + Network Extension (requires Xcode)
+1. Install Xcode 26 and `brew install xcodegen`.
+2. Edit bundle ids/team in `App/project.yml` (and `Keys.providerBundleID` in `App/Shared/Shared.swift`).
+3. `cd App && xcodegen && open SSTPClient.xcodeproj`, set your signing team.
+4. The **Network Extension (packet-tunnel-provider) entitlement needs an Apple Developer Program account**; enable the capability on both App IDs (app and extension) and add a shared Keychain access group.
+5. Build and run; approve the VPN configuration prompt in System Settings.
+
+Distribution outside the App Store: Developer ID signing + notarisation; the entitlement value is `packet-tunnel-provider` (the non-`-systemextension` variant is for App Store/iOS-style app extensions).
+
+## MDM deployment notes
+- Ship the signed app via your MDM (pkg or managed app). Pre-approve the VPN configuration with a Custom VPN payload (`com.apple.vpn.managed`, `VPNType = VPN`, `VPNSubType` = extension bundle id, `ProviderBundleIdentifier`, `ProviderType = packet-tunnel`, `VPN.RemoteAddress`, `VendorConfig` mirroring `providerConfiguration`: `username`, `insecure`) to avoid the user prompt. The current app reads settings from its own saved configuration; adapting to MDM-provided `VendorConfig` is a small change in `PacketTunnelProvider.startTunnel`.
+- Distribute the CA certificate via a certificate payload so system trust validates the server; leaf pinning via `--pin` exists in the library (`ServerTrustPolicy.pinned`).
+
+## Verified / unverified
+Verified locally (`swift run sstp-tests`, 20 tests):
+- RFC 2759 MS-CHAPv2 vectors, RFC 3079 key derivation, TLS 1.2 PRF vector.
+- TLS client interoperates with `openssl s_server` for four RSA/AES-CBC cipher suites; key export matches OpenSSL's keylog; PEAP outer handshake with EAP fragmentation.
+- SSTP codec, state machine, crypto binding layout, PPP LCP/IPCP/CHAP negotiation against a simulated peer.
+
+**Not verified:**
+- Anything against a real Windows RRAS/NPS server (HTTP upgrade, certificate-hash binding, HLAK derivation for EAP, PPP quirks).
+- The EAP method your MFA server uses. Implemented: PEAP (type 25) with inner MSCHAPv2 and EAP-GTC (OTP prompt hook via `ChallengeHandler`). Not implemented: EAP-TLS, EAP-TTLS, vendor/RADIUS-challenge flows. Methods are pluggable via `EAPMethodFactory`.
+- The app and extension: **no Xcode was available when this was written; they have only been partially type-checked** and have never been built or run.
+
+Known limitations:
+- The built-in TLS client (used only inside PEAP) supports TLS 1.2 RSA key exchange with AES-CBC. A server that only offers ECDHE/GCM will fail the PEAP handshake. It also does not verify the server signature/cert for the PEAP inner TLS beyond the configured trust policy.
+- PEAP cryptobinding TLV is not implemented; NPS configured to *require* it will reject.
+- No IPv6CP/IPv6 routing; CCP is rejected. Only IPv4 full-tunnel; no split tunnel config UI.
+- The extension cannot prompt for an OTP: GTC challenges currently get an empty answer there. Next step is an app↔extension channel (`sendProviderMessage`) to prompt in the menu bar UI.
+- Reconnect is simple exponential backoff (5 tries).
+
+## Next steps for testing against your server
+1. `swift run sstp-cli <server> -u <user> --auth eap` (add `--insecure` first if trust fails, then fix trust). Share the `[log]` output and failure message.
+2. If auth fails, note the EAP type the server requests (logged in the failure text) to decide which method to add.
+3. Build the app in Xcode and verify routing/DNS.
+
+## License
+MIT, see `LICENSE`.
