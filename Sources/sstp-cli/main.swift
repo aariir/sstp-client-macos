@@ -4,22 +4,40 @@ import SSTPSupport
 
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
-    usage: sstp-cli <host> -u <user> [-p <password>] [--port 443] [--auth eap|mschapv2|any]
-                    [--pin <sha256-hex>] [--insecure]
-                    [--verbose] [--peap-cb on|off] [--peap-isk sendrecv|recvsend] [--tls-keylog file] [--hash sha1|sha256] [--hlak standard|swap16|swapped|second]
-    Data path (run WITHOUT sudo: the connection uses your keychain trust; only network setup runs in a sudo helper):
+    sstp-cli \(SSTPKitInfo.version) - open-source SSTP VPN client
+    usage: sstp-cli <host> -u <user> [--port 443] [--auth eap|mschapv2|any] [--pin <sha256-hex>] [--verbose]
+                    [--password-stdin]            (default: prompt; $SSTP_PASSWORD is also read)
+           Data path (run WITHOUT sudo: the connection uses your keychain trust; only network setup runs in a sudo helper):
                     [--routes 10.0.0.0/8,192.168.5.0/24] [--default-route] [--dns 10.0.0.1,10.0.0.2]
                     [--dns-domain corp.example,...] [--no-dns] [--mtu 1400] [--no-tun] [--no-helper]
-    Password defaults to $SSTP_PASSWORD or an interactive prompt. Unless --no-tun is given, a small `sudo` helper
-    (this binary with --helper) creates the utun interface, routes and DNS and removes them again on
-    Ctrl-C/disconnect/parent exit. --no-helper skips the helper: tunnel setup then only works when the whole
-    process runs as root (`sudo`), where the system trust store is used instead of your login keychain.
+           sstp-cli --cleanup      remove routes/DNS left behind by a crashed helper (asks for sudo)
+           sstp-cli --version
+    Unless --no-tun is given, a small `sudo` helper (this binary with --helper) creates the utun interface,
+    routes and DNS and removes them again on Ctrl-C/disconnect/parent exit. --no-helper skips the helper:
+    tunnel setup then only works when the whole process runs as root (`sudo`), where the system trust store
+    is used instead of your login keychain.
+    Unsafe diagnostics (testing against your own server only; they weaken security or print secrets):
+           --unsafe-diagnostics with any of: --insecure --tls-keylog <file> --hash sha1|sha256
+                    --hlak standard|swap16|swapped|second --peap-cb on|off --peap-isk sendrecv|recvsend
 
     """.utf8))
     exit(2)
 }
 
+func die(_ s: String) -> Never { FileHandle.standardError.write(Data("sstp-cli: \(s)\n".utf8)); exit(2) }
+
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--version" { print("sstp-cli \(SSTPKitInfo.version)"); exit(0) }
 if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--helper" { HelperServer.runStdin() }
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--cleanup" {
+    if geteuid() != 0 {
+        let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        execv("/usr/bin/sudo", [strdup("sudo"), strdup("--"), strdup(exe), strdup("--cleanup"), nil])
+        die("cannot run sudo")
+    }
+    let n = NetConfig.recoverStale { print($0) }
+    print(n == 0 ? "nothing to clean up" : "cleaned up \(n) stale helper state(s)")
+    exit(0)
+}
 if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--helper-connect", let u = UInt32(CommandLine.arguments[3]) {
     HelperServer.runConnect(path: CommandLine.arguments[2], uid: uid_t(u))
 }
@@ -29,6 +47,7 @@ guard !args.isEmpty, !args[0].hasPrefix("-") else { usage() }
 let host = args.removeFirst()
 var user = "", password = ProcessInfo.processInfo.environment["SSTP_PASSWORD"]
 var port: UInt16 = 443, auth = "any", pin: String?, insecure = false, verbose = false
+var unsafeDiag = false, usedUnsafe: [String] = [], passwordStdin = false
 var peapCB = true, peapSwap = false
 var netOpts = NetConfig.Options(), noTun = false, noHelper = false
 var tlsKeylog: String?
@@ -38,33 +57,48 @@ while !args.isEmpty {
     func val() -> String { if args.isEmpty { usage() }; return args.removeFirst() }
     switch a {
     case "-u": user = val()
-    case "-p": password = val()
-    case "--port": port = UInt16(val()) ?? 443
+    case "-p": die("-p was removed: a password on the command line is visible to other users (ps) and shell history. Use the prompt, --password-stdin or $SSTP_PASSWORD")
+    case "--password-stdin": passwordStdin = true
+    case "--unsafe-diagnostics": unsafeDiag = true
+    case "--port": guard let v = UInt16(val()), v > 0 else { die("invalid --port") }; port = v
     case "--auth": auth = val()
     case "--pin": pin = val()
-    case "--insecure": insecure = true
+    case "--insecure": insecure = true; usedUnsafe.append(a)
     case "--verbose": verbose = true
     case "--routes": netOpts.routes = val().split(separator: ",").map(String.init)
     case "--default-route": netOpts.defaultRoute = true
     case "--dns": netOpts.dns = val().split(separator: ",").map(String.init)
     case "--dns-domain": netOpts.dnsDomains = val().split(separator: ",").map(String.init)
     case "--no-dns": netOpts.noDNS = true
-    case "--mtu": netOpts.mtu = Int(val()) ?? 1400
+    case "--mtu": guard let m = Int(val()), (576...9000).contains(m) else { die("invalid --mtu (576-9000)") }; netOpts.mtu = m
     case "--no-tun": noTun = true
     case "--no-helper": noHelper = true
-    case "--peap-cb": peapCB = val() != "off"
-    case "--tls-keylog": tlsKeylog = val()
-    case "--peap-isk": peapSwap = val() == "recvsend"
-    case "--hash": hashOv = val() == "sha1" ? 1 : 2
-    case "--hlak": hlakVar = HLAKVariant(rawValue: val()) ?? HLAKVariant.standard
+    case "--peap-cb": peapCB = val() != "off"; usedUnsafe.append(a)
+    case "--tls-keylog": tlsKeylog = val(); usedUnsafe.append(a)
+    case "--peap-isk": peapSwap = val() == "recvsend"; usedUnsafe.append(a)
+    case "--hash": hashOv = val() == "sha1" ? 1 : 2; usedUnsafe.append(a)
+    case "--hlak": guard let v = HLAKVariant(rawValue: val()) else { die("invalid --hlak") }; hlakVar = v; usedUnsafe.append(a)
     default: usage()
     }
 }
 if user.isEmpty { usage() }
+if !usedUnsafe.isEmpty && !unsafeDiag { die("\(usedUnsafe.joined(separator: ", ")) are unsafe diagnostic options; add --unsafe-diagnostics to use them (see README)") }
+if unsafeDiag {
+    UnsafeDiagnostics.enabled = true
+    FileHandle.standardError.write(Data("""
+    !!! UNSAFE DIAGNOSTICS ENABLED \(usedUnsafe.isEmpty ? "(verbose logs may include key fingerprints and raw protocol dumps)" : usedUnsafe.joined(separator: " ")) !!!
+    !!! This can disable certificate validation or write secrets to disk/logs. Do not use on production accounts. !!!
+
+    """.utf8))
+}
+if let pin, Data(hex: pin)?.count != 32 { die("--pin must be 64 hex characters (SHA-256 of a certificate in the chain)") }
 for c in netOpts.routes where !HelperCommand.isCIDR(c) { print("invalid --routes entry '\(c)' (expected IPv4 CIDR like 10.0.0.0/8)"); exit(2) }
 for d in netOpts.dns where !HelperCommand.isIPv4(d) { print("invalid --dns entry '\(d)'"); exit(2) }
 for d in netOpts.dnsDomains where !HelperCommand.isDomain(d) { print("invalid --dns-domain entry '\(d)'"); exit(2) }
+unsetenv("SSTP_PASSWORD")
+if passwordStdin { password = readLine(strippingNewline: true) }
 if password == nil { password = String(cString: getpass("Password: ")) }
+guard let pw = password, !pw.isEmpty else { die("empty password") }
 
 func prompt(_ text: String) -> String? {
     print("\n\(text) ", terminator: "")
@@ -77,7 +111,7 @@ if insecure { policy = .insecure }
 else if let pin { policy = .pinned(sha256: Set([Data(hex: pin) ?? Data()])) }
 
 let methods: [PPPAuthMethod] = auth == "eap" ? [.eap] : auth == "mschapv2" ? [.mschapv2] : [.eap, .mschapv2]
-var ppp = PPPConfig(userName: user, password: password!, authMethods: methods, trustPolicy: policy,
+var ppp = PPPConfig(userName: user, password: pw, authMethods: methods, trustPolicy: policy,
                     challengeHandler: { p, done in DispatchQueue.global().async { done(prompt(p)) } },
                     notificationHandler: { print("server: \($0)") })
 ppp.eapContext.peapCryptobinding = peapCB

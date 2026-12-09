@@ -18,8 +18,29 @@ public final class NetConfig {
     private var addedRoutes: [[String]] = []       // `route` argument lists (without the verb) we added
     private var dnsKey: String?
     private var cleaned = false
+    private let stateFile: String?
 
-    public init(utunName: String, log: @escaping (String) -> Void) { self.utunName = utunName; self.log = log }
+    /// When running as root, what we changed is recorded in `/var/run` so `sstp-cli --cleanup` can undo it
+    /// if the helper is killed without running its own cleanup.
+    public static let stateDirectory = "/var/run"
+    public static let statePrefix = "sstp-client."
+
+    public init(utunName: String, log: @escaping (String) -> Void) {
+        self.utunName = utunName; self.log = log
+        stateFile = geteuid() == 0 ? "\(Self.stateDirectory)/\(Self.statePrefix)\(getpid()).state" : nil
+    }
+
+    private func persist() {
+        guard let f = stateFile else { return }
+        if addedRoutes.isEmpty && dnsKey == nil { unlink(f); return }
+        var text = "pid \(getpid())\n"
+        for r in addedRoutes { text += "route " + r.joined(separator: " ") + "\n" }
+        if let k = dnsKey { text += "dns \(k)\n" }
+        let fd = open(f, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return log("cannot write recovery state \(f)") }
+        _ = text.withCString { write(fd, $0, strlen($0)) }
+        close(fd)
+    }
 
     @discardableResult
     private func run(_ path: String, _ args: [String], input: String? = nil) -> (status: Int32, out: String) {
@@ -40,7 +61,7 @@ public final class NetConfig {
 
     private func route(_ args: [String]) {
         let r = run("/sbin/route", ["-n", "add"] + args)
-        if r.status == 0 { addedRoutes.append(args) }
+        if r.status == 0 { addedRoutes.append(args); persist() }
         else { log("route add \(args.joined(separator: " ")) failed (not removed later): \(r.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
     }
 
@@ -118,7 +139,7 @@ public final class NetConfig {
 
         """
         let r = run("/usr/sbin/scutil", [], input: script)
-        if r.status == 0 { dnsKey = key; log("DNS set via scutil: \(servers.joined(separator: ", ")) (\(domains.isEmpty ? "all domains" : domains.joined(separator: ", ")))") }
+        if r.status == 0 { dnsKey = key; persist(); log("DNS set via scutil: \(servers.joined(separator: ", ")) (\(domains.isEmpty ? "all domains" : domains.joined(separator: ", ")))") }
         else { log("scutil DNS setup failed: \(r.out)") }
     }
 
@@ -130,10 +151,53 @@ public final class NetConfig {
             dnsKey = nil
         }
         for args in addedRoutes.reversed() {
-            var del = args
-            if del.first == "-net" || del.first == "-host" { /* same selector works for delete */ }
-            run("/sbin/route", ["-n", "delete"] + del)
+            run("/sbin/route", ["-n", "delete"] + args)
         }
         addedRoutes.removeAll()
+        persist()
+    }
+
+    // MARK: Recovery after a crashed helper
+
+    private static func validRouteArgs(_ a: [String]) -> Bool {
+        guard a.count >= 3 else { return false }
+        func iface(_ s: String) -> Bool { s.range(of: "^[a-z]{2,8}[0-9]{1,3}$", options: .regularExpression) != nil }
+        switch a[0] {
+        case "-net": return a.count == 4 && HelperCommand.isCIDR(a[1]) && a[2] == "-interface" && iface(a[3])
+        case "-host":
+            if a.count == 3 { return HelperCommand.isIPv4(a[1]) && HelperCommand.isIPv4(a[2]) }
+            return a.count == 4 && HelperCommand.isIPv4(a[1]) && a[2] == "-interface" && iface(a[3])
+        default: return false
+        }
+    }
+
+    /// Removes routes/DNS recorded by helpers that no longer run. Must run as root. Returns a report.
+    public static func recoverStale(log: @escaping (String) -> Void) -> Int {
+        let fm = FileManager.default
+        var recovered = 0
+        for name in ((try? fm.contentsOfDirectory(atPath: stateDirectory)) ?? []).sorted() where name.hasPrefix(statePrefix) && name.hasSuffix(".state") {
+            let path = "\(stateDirectory)/\(name)"
+            var st = stat()
+            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == 0, st.st_mode & 0o022 == 0,
+                  let text = try? String(contentsOfFile: path, encoding: .utf8) else { log("skipping untrusted state file \(path)"); continue }
+            var pid: pid_t = 0
+            var routes: [[String]] = [], dns: [String] = []
+            for line in text.split(separator: "\n") {
+                let f = line.split(separator: " ").map(String.init)
+                switch f.first {
+                case "pid": pid = f.count == 2 ? pid_t(f[1]) ?? 0 : 0
+                case "route": routes.append(Array(f.dropFirst()))
+                case "dns": if f.count == 2, f[1].range(of: "^State:/Network/Service/sstp-cli-[0-9]+/DNS$", options: .regularExpression) != nil { dns.append(f[1]) }
+                default: break
+                }
+            }
+            if pid > 0, kill(pid, 0) == 0 || errno == EPERM { log("helper \(pid) is still running; leaving \(name)"); continue }
+            let n = NetConfig(utunName: "", log: log)
+            for r in routes.reversed() where validRouteArgs(r) { n.run("/sbin/route", ["-n", "delete"] + r) }
+            for k in dns { n.run("/usr/sbin/scutil", [], input: "remove \(k)\n") }
+            unlink(path)
+            recovered += 1
+        }
+        return recovered
     }
 }

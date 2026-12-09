@@ -59,6 +59,7 @@ public final class TLSClient {
     private let random: (Int) -> Data
     private var inbound = Data()
     private var handshakeBuffer = Data()
+    static let maxHandshakeMessage = 128 * 1024
     private var transcript = Data()
     private var clientRandom = Data(), serverRandom = Data()
     private var suite: Suite?
@@ -173,6 +174,7 @@ public final class TLSClient {
             let b = handshakeBuffer.startIndex
             let type = handshakeBuffer[b]
             let len = Int(handshakeBuffer[b + 1]) << 16 | Int(handshakeBuffer[b + 2]) << 8 | Int(handshakeBuffer[b + 3])
+            guard len <= Self.maxHandshakeMessage else { throw TLSError.protocolError("handshake message too large (\(len) bytes)") }
             guard handshakeBuffer.count >= 4 + len else { break }
             let msg = Data(handshakeBuffer.prefix(4 + len))
             let body = Data(msg.dropFirst(4))

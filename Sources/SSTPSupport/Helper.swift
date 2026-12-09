@@ -110,6 +110,11 @@ public enum HelperServer {
         withUnsafeMutableBytes(of: &addr.sun_path) { for (i, b) in bytes.enumerated() { $0[i] = b }; $0[bytes.count] = 0 }
         let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         guard rc == 0 else { fail("cannot connect to \(path): \(String(cString: strerror(errno)))") }
+        // The listener must really be the invoking user, not something that replaced the socket after the checks.
+        var cred = xucred()
+        var clen = socklen_t(MemoryLayout<xucred>.size)
+        guard getsockopt(s, 0 /* SOL_LOCAL */, 1 /* LOCAL_PEERCRED */, &cred, &clen) == 0, cred.cr_uid == uid
+        else { fail("socket listener is not owned by uid \(uid); refusing") }
         // The app launched us from a root-owned private copy; remove it (the running image stays mapped).
         let exe = CommandLine.arguments[0]
         if exe.hasPrefix("/var/run/sstp-helper.") || exe.hasPrefix("/private/var/run/sstp-helper.") {
@@ -261,7 +266,7 @@ public final class HelperClient {
                                      onLog: ((String) -> Void)? = nil) throws -> HelperClient {
         let warnings = try HelperLocator.validate(path: helperPath)
         for w in warnings { onLog?("warning: \(w)") }
-        guard !helperPath.contains("'"), !helperPath.contains("\n") else { throw Failure(description: "unsupported characters in helper path") }
+        guard !helperPath.contains("\n"), !helperPath.contains("\0") else { throw Failure(description: "unsupported characters in helper path") }
         let uid = getuid()
 
         let dir = NSTemporaryDirectory() + "sstp-" + UUID().uuidString.prefix(8)
@@ -316,7 +321,11 @@ public final class HelperClient {
             return c
         }
 
-        if allowSudoers, let p = launch("/usr/bin/sudo", ["-n", "--", helperPath, "--helper-connect", sockPath, String(uid)]) {
+        // The sudoers drop-in is only honoured for a root-owned helper: with a user-owned one, anything running as
+        // the user could swap the binary and obtain root without a prompt.
+        var helperStat = stat()
+        let rootOwned = lstat(helperPath, &helperStat) == 0 && helperStat.st_uid == 0
+        if allowSudoers, rootOwned, let p = launch("/usr/bin/sudo", ["-n", "--", helperPath, "--helper-connect", sockPath, String(uid)]) {
             if let fd = accept(timeout: 4, launcher: p, abortOnFailure: true) {
                 onLog?("helper started through passwordless sudo")
                 return try finish(fd, p)
@@ -326,18 +335,30 @@ public final class HelperClient {
         }
 
         guard let hash = HelperLocator.sha256Hex(path: helperPath) else { throw Failure(description: "cannot read helper") }
-        // Runs as root: copy to a root-owned private dir, verify the copy's hash, start it detached.
-        let shell = "d=$(/usr/bin/mktemp -d /var/run/sstp-helper.XXXXXX) && /bin/cp '\(helperPath)' \"$d/sstp-helper\" && /bin/chmod 755 \"$d/sstp-helper\" && "
-            + "[ \"$(/usr/bin/shasum -a 256 < \"$d/sstp-helper\" | /usr/bin/awk '{print $1}')\" = '\(hash)' ] && "
-            + "( \"$d/sstp-helper\" --helper-connect '\(sockPath)' \(uid) </dev/null >/dev/null 2>&1 & )"
-        func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
-        let script = "do shell script \(q(shell)) with prompt \(q(prompt)) with administrator privileges"
+        let script = elevationScript(helperPath: helperPath, socketPath: sockPath, uid: uid, sha256: hash, prompt: prompt)
         guard let osa = launch("/usr/bin/osascript", ["-e", script]) else { throw Failure(description: "cannot run osascript") }
         guard let fd = accept(timeout: 180, launcher: osa, abortOnFailure: true) else {
             if osa.isRunning { osa.terminate() }
             throw Failure(description: "administrator authorization was cancelled or the helper did not start")
         }
         return try finish(fd, nil)
+    }
+
+    /// Quotes `s` as one POSIX shell word.
+    public static func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// Quotes `s` as an AppleScript string literal.
+    public static func appleScriptQuote(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// The AppleScript run through `osascript`. As root it copies the helper to a private root-owned directory,
+    /// verifies the copy's SHA-256 and starts it detached. All interpolated values are quoted for both layers.
+    public static func elevationScript(helperPath: String, socketPath: String, uid: uid_t, sha256: String, prompt: String) -> String {
+        let shell = "d=$(/usr/bin/mktemp -d /var/run/sstp-helper.XXXXXX) && /bin/cp \(shellQuote(helperPath)) \"$d/sstp-helper\" && /bin/chmod 755 \"$d/sstp-helper\" && "
+            + "[ \"$(/usr/bin/shasum -a 256 < \"$d/sstp-helper\" | /usr/bin/awk '{print $1}')\" = \(shellQuote(sha256)) ] && "
+            + "( \"$d/sstp-helper\" --helper-connect \(shellQuote(socketPath)) \(uid) </dev/null >/dev/null 2>&1 & )"
+        return "do shell script \(appleScriptQuote(shell)) with prompt \(appleScriptQuote(prompt)) with administrator privileges"
     }
 
     @discardableResult
