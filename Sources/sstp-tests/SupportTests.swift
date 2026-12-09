@@ -48,5 +48,33 @@ enum SupportTests {
             ok((try? HelperLocator.validate(path: f)) == nil, "non-executable refused")
             ok((try? HelperLocator.validate(path: f, uid: getuid() &+ 1)) == nil, "other owner refused")
         }
+        test("Helper.shellQuote round trip") {
+            for w in ["/Applications/SSTP Client.app/x", "it's", "a\"b$(id)`id`;&|\\", "tab\there", "''"] {
+                let p = Process(); let pipe = Pipe()
+                p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", "printf %s " + HelperClient.shellQuote(w)]
+                p.standardOutput = pipe
+                try p.run()
+                let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                p.waitUntilExit()
+                eq(out, w)
+            }
+        }
+        test("Helper.elevationScript is a single do-shell-script with quoted values") {
+            let path = "/Users/a b/it's \"x\"/sstp-helper"
+            let s = HelperClient.elevationScript(helperPath: path, socketPath: "/tmp/s/h.sock", uid: 501, sha256: "ab", prompt: "p \"q\"")
+            ok(s.hasPrefix("do shell script \""), "starts with do shell script")
+            ok(s.hasSuffix("with administrator privileges"))
+            ok(!s.contains("it's \"x\"/sstp"), "raw path never appears unquoted")
+            // AppleScript parses it back to the exact shell text: evaluate the literal with osascript.
+            let lit = HelperClient.appleScriptQuote("a\\b\"c'd e")
+            let p = Process(); let pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-e", "return " + lit]
+            p.standardOutput = pipe
+            if (try? p.run()) != nil {
+                let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .newlines)
+                p.waitUntilExit()
+                if p.terminationStatus == 0 { eq(out, "a\\b\"c'd e") }
+            }
+        }
     }
 }

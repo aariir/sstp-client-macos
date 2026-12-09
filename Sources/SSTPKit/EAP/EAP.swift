@@ -155,7 +155,7 @@ public final class EAPClient {
     }
 
     /// First 4 bytes of SHA256 over the first 32 key bytes: enough to compare runs, useless as a secret.
-    static func fingerprint(_ key: Data) -> String { Data(SHA256.hash(data: key.prefix(32))).prefix(4).hex }
+    static func fingerprint(_ key: Data) -> String { UnsafeDiagnostics.sensitive(Data(SHA256.hash(data: key.prefix(32))).prefix(4).hex) }
 
     private func handleRequest(_ p: PPPControlPacket) {
         guard let type = p.data.first else { return }
